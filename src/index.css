@@ -1,0 +1,504 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+
+  /* True neutral carbon surfaces — zero blue slate */
+  --bg-canvas: #09090b;
+  --bg-sidebar: #0d0d10;
+  --bg-surface: #131317;
+  --bg-elevated: #1b1b21;
+  --bg-hover: #22222a;
+
+  --border-hairline: rgba(255, 255, 255, 0.075);
+  --border-strong: rgba(255, 255, 255, 0.14);
+
+  --text-primary: #f4f4f5;
+  --text-secondary: #a1a1aa;
+  --text-muted: #71717a;
+
+  /* Status colors — reserved strictly for hardware/session state */
+  --status-active: #22c55e;
+  --status-warn: #f59e0b;
+  --status-danger: #ef4444;
+
+  /* Default Accent Theme: Crisp Ice/Cyan */
+  --accent: #38bdf8;
+  --accent-soft: rgba(56, 189, 248, 0.12);
+  --accent-border: rgba(56, 189, 248, 0.34);
+  --accent-fg: #09090b;
+
+  --font-sans: 'Plus Jakarta Sans', 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', 'Cascadia Mono', 'Consolas', ui-monospace, monospace;
+
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --ease-cinema: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+:root[data-accent='cyan'] {
+  --accent: #38bdf8;
+  --accent-soft: rgba(56, 189, 248, 0.12);
+  --accent-border: rgba(56, 189, 248, 0.34);
+  --accent-fg: #09090b;
+}
+
+:root[data-accent='emerald'] {
+  --accent: #34d399;
+  --accent-soft: rgba(52, 211, 153, 0.12);
+  --accent-border: rgba(52, 211, 153, 0.34);
+  --accent-fg: #052e16;
+}
+
+:root[data-accent='crimson'] {
+  --accent: #fb7185;
+  --accent-soft: rgba(251, 113, 133, 0.12);
+  --accent-border: rgba(251, 113, 133, 0.34);
+  --accent-fg: #1f0509;
+}
+
+:root[data-accent='amber'] {
+  --accent: #fbbf24;
+  --accent-soft: rgba(251, 191, 36, 0.12);
+  --accent-border: rgba(251, 191, 36, 0.34);
+  --accent-fg: #1f1402;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    letter-spacing: -0.01em;
+  }
+
+  select,
+  input,
+  textarea {
+    color-scheme: dark;
+  }
+
+  select option {
+    background-color: var(--bg-surface);
+    color: var(--text-primary);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+}
+
+.font-mono {
+  font-family: var(--font-mono);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.app-drag {
+  -webkit-app-region: drag;
+}
+
+.app-no-drag {
+  -webkit-app-region: no-drag;
+}
+
+/* Precision Instrument Primitives */
+.card {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  border-radius: 12px;
+}
+
+.btn-accent {
+  background-color: var(--accent);
+  color: var(--accent-fg);
+  border: 1px solid transparent;
+  font-weight: 600;
+  transition: filter 150ms ease, opacity 150ms ease, transform 120ms ease;
+}
+
+.btn-accent:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.btn-subtle {
+  background-color: var(--bg-elevated);
+  color: var(--text-primary);
+  border: 1px solid var(--border-hairline);
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+
+.btn-subtle:hover:not(:disabled) {
+  background-color: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+
+.input-control {
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  border: 1px solid var(--border-hairline);
+  border-radius: 8px;
+  transition: border-color 150ms ease;
+}
+
+.input-control:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+/* Minimal carbon scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.12);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.22);
+}
+
+::selection {
+  background: var(--accent-soft);
+  color: var(--text-primary);
+}
+
+/* PS5 Cinema Stage Motion Primitives (GPU-composited transform/opacity only) */
+@keyframes cinemaKenBurns {
+  0% {
+    transform: scale(1.03) translate3d(0%, 0%, 0);
+  }
+  100% {
+    transform: scale(1.09) translate3d(-1.2%, -0.8%, 0);
+  }
+}
+
+@keyframes cinemaHeroPanRight {
+  from {
+    opacity: 0;
+    transform: translate3d(2.5%, 0, 0) scale(1.08);
+  }
+  to {
+    opacity: 0.95;
+    transform: translate3d(0, 0, 0) scale(1.03);
+  }
+}
+
+@keyframes cinemaHeroPanLeft {
+  from {
+    opacity: 0;
+    transform: translate3d(-2.5%, 0, 0) scale(1.08);
+  }
+  to {
+    opacity: 0.95;
+    transform: translate3d(0, 0, 0) scale(1.03);
+  }
+}
+
+@keyframes cinemaEnterTop {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -14px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes cinemaSlideFromRight {
+  from {
+    opacity: 0;
+    transform: translate3d(28px, 8px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes cinemaSlideFromLeft {
+  from {
+    opacity: 0;
+    transform: translate3d(-28px, 8px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes cinemaEnterRail {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 26px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes cinemaStaggerUp {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 26px, 0) scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes cinemaViewEnter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes cinemaBackdropFade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes cinemaDrawerIn {
+  from {
+    opacity: 0;
+    transform: translate3d(38px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes cinemaDrawerItemIn {
+  from {
+    opacity: 0;
+    transform: translate3d(20px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes cinemaSplashIn {
+  from {
+    opacity: 0;
+    transform: scale(1.04);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes cinemaFocusAura {
+  0%,
+  100% {
+    opacity: 0.45;
+    transform: scale(0.98);
+  }
+  50% {
+    opacity: 0.92;
+    transform: scale(1.04);
+  }
+}
+
+@keyframes cinemaOrbFloatA {
+  0%,
+  100% {
+    transform: translate3d(0%, 0%, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(8%, -6%, 0) scale(1.14);
+  }
+}
+
+@keyframes cinemaOrbFloatB {
+  0%,
+  100% {
+    transform: translate3d(0%, 0%, 0) scale(1.06);
+  }
+  50% {
+    transform: translate3d(-10%, 7%, 0) scale(0.94);
+  }
+}
+
+@keyframes cinemaSheenSweep {
+  0% {
+    transform: translate3d(-140%, 0, 0) skewX(-22deg);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.85;
+  }
+  100% {
+    transform: translate3d(220%, 0, 0) skewX(-22deg);
+    opacity: 0;
+  }
+}
+
+@keyframes cinemaPop {
+  0% {
+    transform: scale(0.92);
+  }
+  60% {
+    transform: scale(1.06);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes cinemaRipple {
+  0% {
+    transform: scale(0.85);
+    opacity: 0.7;
+  }
+  100% {
+    transform: scale(1.85);
+    opacity: 0;
+  }
+}
+
+@keyframes cinemaBeam {
+  0% {
+    transform: translate3d(-100%, 0, 0);
+  }
+  100% {
+    transform: translate3d(260%, 0, 0);
+  }
+}
+
+.cinema-ken-burns {
+  animation: cinemaKenBurns 20s ease-in-out infinite alternate;
+  will-change: transform;
+}
+
+.cinema-hero-pan-right {
+  animation: cinemaHeroPanRight 700ms var(--ease-cinema) both, cinemaKenBurns 20s ease-in-out 700ms infinite alternate;
+  will-change: transform, opacity;
+}
+
+.cinema-hero-pan-left {
+  animation: cinemaHeroPanLeft 700ms var(--ease-cinema) both, cinemaKenBurns 20s ease-in-out 700ms infinite alternate;
+  will-change: transform, opacity;
+}
+
+.cinema-enter-top {
+  animation: cinemaEnterTop 460ms var(--ease-cinema) both;
+}
+
+.cinema-slide-right {
+  animation: cinemaSlideFromRight 440ms var(--ease-cinema) both;
+}
+
+.cinema-slide-left {
+  animation: cinemaSlideFromLeft 440ms var(--ease-cinema) both;
+}
+
+.cinema-enter-rail {
+  animation: cinemaEnterRail 520ms var(--ease-cinema) 70ms both;
+}
+
+.cinema-stagger-up {
+  animation: cinemaStaggerUp 480ms var(--ease-spring) both;
+}
+
+.cinema-view-enter {
+  animation: cinemaViewEnter 340ms var(--ease-cinema) both;
+}
+
+.cinema-backdrop-fade {
+  animation: cinemaBackdropFade 220ms ease-out both;
+}
+
+.cinema-drawer-enter {
+  animation: cinemaDrawerIn 320ms var(--ease-spring) both;
+}
+
+.cinema-drawer-item {
+  animation: cinemaDrawerItemIn 320ms var(--ease-cinema) both;
+}
+
+.cinema-splash-enter {
+  animation: cinemaSplashIn 320ms var(--ease-cinema) both;
+}
+
+.cinema-focus-aura {
+  animation: cinemaFocusAura 2.6s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+.cinema-orb-a {
+  animation: cinemaOrbFloatA 16s ease-in-out infinite;
+  will-change: transform;
+}
+
+.cinema-orb-b {
+  animation: cinemaOrbFloatB 22s ease-in-out infinite;
+  will-change: transform;
+}
+
+.cinema-sheen {
+  animation: cinemaSheenSweep 900ms var(--ease-cinema) both;
+  will-change: transform, opacity;
+}
+
+.cinema-pop {
+  animation: cinemaPop 260ms var(--ease-spring) both;
+}
+
+.cinema-ripple {
+  animation: cinemaRipple 1.6s ease-out infinite;
+  will-change: transform, opacity;
+}
+
+.cinema-beam {
+  animation: cinemaBeam 1.35s var(--ease-cinema) infinite;
+  will-change: transform;
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
