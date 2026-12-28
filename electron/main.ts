@@ -22,6 +22,7 @@ import type {
   TelemetrySnapshot
 } from './types';
 import { downloadOfficialPresentMon, FpsMonitor } from './services/fpsMonitor';
+import { resolveGameArtworkByTitle } from './services/gameArtwork';
 import { resolveSteamArtworkDataUrls, scanInstalledGames } from './services/gameScanner';
 import { GameWatcher } from './services/gameWatcher';
 import { getRouterNetworkInfo, isPrivateLanIp, runQuickSpeedTest } from './services/networkQos';
@@ -781,6 +782,9 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('gm:getGameArt', (_event, appId: string) => resolveSteamArtworkDataUrls(appId));
+  ipcMain.handle('gm:resolveGameArt', (_event, title: string, appId?: string | null) =>
+    resolveGameArtworkByTitle(userDataDir, title, appId)
+  );
   ipcMain.on('gm:winSetFullScreen', (_event, fullScreen: boolean) => {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.setFullScreen(Boolean(fullScreen));

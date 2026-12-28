@@ -42,6 +42,8 @@ const api: GameModeApi = {
   runSpeedTest: () => ipcRenderer.invoke('gm:runSpeedTest'),
   openRouterAdmin: (gatewayIp: string) => ipcRenderer.invoke('gm:openRouterAdmin', gatewayIp),
   getGameArtwork: (appId: string) => ipcRenderer.invoke('gm:getGameArt', appId),
+  resolveGameArtwork: (title: string, appId?: string | null) =>
+    ipcRenderer.invoke('gm:resolveGameArt', title, appId),
   windowSetFullScreen: (fullScreen: boolean) => ipcRenderer.send('gm:winSetFullScreen', fullScreen),
   windowMinimize: () => ipcRenderer.send('gm:winMinimize'),
   windowMaximize: () => ipcRenderer.send('gm:winMaximize'),

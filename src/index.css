@@ -28,6 +28,7 @@
   --accent-border: rgba(56, 189, 248, 0.34);
   --accent-fg: #09090b;
 
+  --font-display: 'Chakra Petch', 'Plus Jakarta Sans', system-ui, sans-serif;
   --font-sans: 'Plus Jakarta Sans', 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
   --font-mono: 'JetBrains Mono', 'Cascadia Mono', 'Consolas', ui-monospace, monospace;
 
@@ -93,6 +94,10 @@
   }
 }
 
+.font-display {
+  font-family: var(--font-display);
+}
+
 .font-mono {
   font-family: var(--font-mono);
 }
@@ -114,6 +119,17 @@
   background-color: var(--bg-surface);
   border: 1px solid var(--border-hairline);
   border-radius: 12px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+
+.card-interactive {
+  transition: transform 200ms var(--ease-cinema), border-color 200ms ease, box-shadow 200ms ease;
+}
+
+.card-interactive:hover {
+  transform: translateY(-2px);
+  border-color: var(--border-strong);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 12px 28px rgba(0, 0, 0, 0.32);
 }
 
 .btn-accent {
@@ -128,16 +144,164 @@
   filter: brightness(1.08);
 }
 
+.btn-accent:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
 .btn-subtle {
   background-color: var(--bg-elevated);
   color: var(--text-primary);
   border: 1px solid var(--border-hairline);
-  transition: background-color 150ms ease, border-color 150ms ease;
+  transition: background-color 150ms ease, border-color 150ms ease, transform 120ms ease;
 }
 
 .btn-subtle:hover:not(:disabled) {
   background-color: var(--bg-hover);
   border-color: var(--border-strong);
+}
+
+.btn-subtle:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+@keyframes tabEnter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes telemetryPulse {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 0.75;
+  }
+  50% {
+    transform: scale(2.15);
+    opacity: 0;
+  }
+}
+
+.tab-enter {
+  animation: tabEnter 220ms var(--ease-cinema) both;
+}
+
+.telemetry-pulse {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: telemetryPulse 1.8s ease-out infinite;
+}
+
+/* Steam Big Picture / Deck-inspired Boot Intro Keyframes */
+@keyframes bootRingOuter {
+  from {
+    opacity: 0;
+    transform: rotate(-110deg) scale(0.55);
+  }
+  to {
+    opacity: 1;
+    transform: rotate(0deg) scale(1);
+  }
+}
+
+@keyframes bootRingInner {
+  from {
+    opacity: 0;
+    transform: rotate(130deg) scale(0.4);
+  }
+  to {
+    opacity: 1;
+    transform: rotate(0deg) scale(1);
+  }
+}
+
+@keyframes bootCorePulse {
+  0% {
+    opacity: 0;
+    transform: scale(0.2);
+  }
+  65% {
+    opacity: 1;
+    transform: scale(1.12);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes bootWordmark {
+  from {
+    opacity: 0;
+    letter-spacing: 0.36em;
+    transform: translate3d(0, 12px, 0);
+  }
+  to {
+    opacity: 1;
+    letter-spacing: 0.18em;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes bootFlare {
+  0% {
+    opacity: 0;
+    transform: scaleX(0);
+  }
+  45% {
+    opacity: 1;
+    transform: scaleX(1);
+  }
+  100% {
+    opacity: 0.45;
+    transform: scaleX(0.35);
+  }
+}
+
+@keyframes bootExit {
+  from {
+    opacity: 1;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(1.06);
+  }
+}
+
+.boot-ring-outer {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: bootRingOuter 720ms var(--ease-cinema) both;
+}
+
+.boot-ring-inner {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: bootRingInner 680ms var(--ease-spring) 80ms both;
+}
+
+.boot-core {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: bootCorePulse 560ms var(--ease-spring) 140ms both;
+}
+
+.boot-wordmark {
+  animation: bootWordmark 620ms var(--ease-cinema) 260ms both;
+}
+
+.boot-flare {
+  animation: bootFlare 900ms var(--ease-cinema) 220ms both;
+}
+
+.boot-exit {
+  animation: bootExit 360ms ease-in forwards;
 }
 
 .input-control {

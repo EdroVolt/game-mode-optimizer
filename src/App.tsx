@@ -8,6 +8,7 @@ import {
   Minus,
   Rocket,
   ScrollText,
+  Search,
   Settings,
   ShieldAlert,
   ShieldCheck,
@@ -17,6 +18,8 @@ import {
 } from 'lucide-react';
 import type { AppSettings, AppState, TelemetrySnapshot } from '../electron/types';
 import { ActivityLog } from './components/ActivityLog';
+import { BootIntro } from './components/BootIntro';
+import { CommandPalette, type NavTabId } from './components/CommandPalette';
 import { ConsoleMode } from './components/ConsoleMode';
 import { Dashboard } from './components/Dashboard';
 import { GameAutoDetect } from './components/GameAutoDetect';
@@ -26,7 +29,7 @@ import { ProcessManager } from './components/ProcessManager';
 import { StartupManager } from './components/StartupManager';
 import { SystemTweaks } from './components/SystemTweaks';
 
-type TabId = 'dashboard' | 'processes' | 'games' | 'network' | 'startup' | 'tweaks' | 'logs';
+type TabId = NavTabId;
 
 const MAX_HISTORY = 30;
 
@@ -43,6 +46,21 @@ export default function App() {
   const [pingHistory, setPingHistory] = useState<number[]>([]);
   const [activeTab, setActiveTab] = useState<TabId>('dashboard');
   const [consoleMode, setConsoleMode] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [showDesktopBoot, setShowDesktopBoot] = useState(true);
+
+  // Global Ctrl+K / Cmd+K shortcut for Command Palette
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (consoleMode) return;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setPaletteOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [consoleMode]);
 
   // Sync Accent Theme CSS variable globally across the entire app
   useEffect(() => {
@@ -237,7 +255,7 @@ export default function App() {
           <div className="h-5 w-5 rounded-md bg-[var(--bg-elevated)] border border-[var(--border-strong)] flex items-center justify-center">
             <Activity className="h-3 w-3 text-[var(--accent)]" />
           </div>
-          <span className="text-[13px] font-semibold tracking-tight text-[var(--text-primary)]">
+          <span className="font-display text-[14px] font-bold tracking-wide text-[var(--text-primary)]">
             GameMode
           </span>
           <span className="inline-flex items-center gap-1.5 ml-1 text-[11px] font-medium text-[var(--text-secondary)]">
@@ -247,11 +265,26 @@ export default function App() {
                 backgroundColor: isActive ? 'var(--status-active)' : 'var(--text-muted)'
               }}
             />
-            {isActive ? 'Active' : 'Standby'}
+            {isActive
+              ? appState?.snapshot?.detectedGame
+                ? `Active · ${appState.snapshot.detectedGame}`
+                : 'Active'
+              : 'Standby'}
           </span>
         </div>
 
         <div className="app-no-drag flex items-center gap-1.5">
+          {appState && (
+            <button
+              onClick={() => setPaletteOpen(true)}
+              className="btn-subtle inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-medium cursor-pointer text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              title="Open Command Palette (Ctrl+K)"
+            >
+              <Search className="h-3 w-3" />
+              <span className="hidden sm:inline">Search</span>
+              <kbd className="font-mono text-[10px] text-[var(--text-muted)] ml-0.5">Ctrl+K</kbd>
+            </button>
+          )}
           {appState && (
             <button
               onClick={() => setConsoleMode(true)}
@@ -381,7 +414,7 @@ export default function App() {
             {appState && (
               <div className="pt-1.5 mt-1.5 border-t border-[var(--border-hairline)] flex items-center justify-between text-[10px] text-[var(--text-muted)]">
                 <span>{appState.onBattery ? 'On battery' : 'AC power'}</span>
-                <span>{appState.timerResolutionActiveMs > 0 ? `${appState.timerResolutionActiveMs}ms lock` : 'v5.3'}</span>
+                <span>{appState.timerResolutionActiveMs > 0 ? `${appState.timerResolutionActiveMs}ms lock` : 'v6.1'}</span>
               </div>
             )}
           </div>
@@ -420,7 +453,7 @@ export default function App() {
                 Loading system telemetry…
               </div>
             ) : (
-              <>
+              <div key={activeTab} className="tab-enter space-y-6">
                 {activeTab === 'dashboard' && (
                   <Dashboard
                     appState={appState}
@@ -486,11 +519,32 @@ export default function App() {
                 {activeTab === 'logs' && (
                   <ActivityLog logs={appState.logs} onClear={handleClearLogs} />
                 )}
-              </>
+              </div>
             )}
           </div>
         </main>
       </div>
+
+      <CommandPalette
+        open={paletteOpen}
+        appState={appState}
+        onClose={() => setPaletteOpen(false)}
+        onNavigate={(tab) => setActiveTab(tab)}
+        onEnterConsoleMode={() => setConsoleMode(true)}
+        onToggleGamingMode={isActive ? handleRestore : handleEngage}
+        onToggleOverlay={handleToggleOverlay}
+        onPurgeStandby={handlePurgeStandby}
+        onTrimRam={handleTrimRam}
+        onCleanShaders={handleCleanShaders}
+        onFlushDns={handleFlushDns}
+      />
+
+      {showDesktopBoot && (
+        <BootIntro
+          variant="desktop"
+          onComplete={() => setShowDesktopBoot(false)}
+        />
+      )}
     </div>
   );
 }

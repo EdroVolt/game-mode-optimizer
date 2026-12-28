@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Activity,
   ArrowUpRight,
@@ -7,8 +7,11 @@ import {
   Flame,
   Layers,
   Monitor,
+  Pause,
+  Play,
   Power,
   RefreshCw,
+  Shield,
   Trash2,
   Wifi,
   Zap
@@ -81,6 +84,15 @@ export const Dashboard: React.FC<DashboardProps> = ({
   const [burstResult, setBurstResult] = useState<NetworkBurstResult | null>(null);
   const [compareIds, setCompareIds] = useState<string[]>([]);
   const [selectedTimelineId, setSelectedTimelineId] = useState<string | null>(null);
+  const [paused, setPaused] = useState(false);
+  const [frozenCharts, setFrozenCharts] = useState<{
+    cpu: number[];
+    ram: number[];
+    gpu: number[];
+    ping: number[];
+  } | null>(null);
+  const [confirmClearOpen, setConfirmClearOpen] = useState(false);
+  const [elapsedText, setElapsedText] = useState('00:00');
 
   const handleApplyInsight = async (insight: AdvisorInsight) => {
     if (insight.actionType === 'set_profile' && insight.targetGame && insight.targetPreset) {
@@ -98,6 +110,54 @@ export const Dashboard: React.FC<DashboardProps> = ({
   };
 
   const active = appState.gamingModeActive;
+
+  useEffect(() => {
+    if (!active || !appState.snapshot?.activatedAt) {
+      setElapsedText('00:00');
+      return;
+    }
+    const startMs = new Date(appState.snapshot.activatedAt).getTime();
+    const tick = () => {
+      const totalSec = Math.max(0, Math.floor((Date.now() - startMs) / 1000));
+      const h = Math.floor(totalSec / 3600);
+      const m = Math.floor((totalSec % 3600) / 60);
+      const s = totalSec % 60;
+      const pad = (n: number) => String(n).padStart(2, '0');
+      setElapsedText(h > 0 ? `${pad(h)}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`);
+    };
+    tick();
+    const id = window.setInterval(tick, 1000);
+    return () => window.clearInterval(id);
+  }, [active, appState.snapshot?.activatedAt]);
+
+  useEffect(() => {
+    if (!confirmClearOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setConfirmClearOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [confirmClearOpen]);
+
+  const togglePause = () => {
+    if (!paused) {
+      setFrozenCharts({
+        cpu: [...cpuHistory],
+        ram: [...ramHistory],
+        gpu: [...gpuHistory],
+        ping: [...pingHistory]
+      });
+      setPaused(true);
+    } else {
+      setFrozenCharts(null);
+      setPaused(false);
+    }
+  };
+
+  const chartCpu = paused && frozenCharts ? frozenCharts.cpu : cpuHistory;
+  const chartRam = paused && frozenCharts ? frozenCharts.ram : ramHistory;
+  const chartGpu = paused && frozenCharts ? frozenCharts.gpu : gpuHistory;
+  const chartPing = paused && frozenCharts ? frozenCharts.ping : pingHistory;
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -192,48 +252,66 @@ export const Dashboard: React.FC<DashboardProps> = ({
     appState.powerPlans.find((p) => p.isActive)?.name ||
     'Unknown';
   const audit = appState.healthAudit;
+  const dscpCount = appState.snapshot?.appliedDscpPolicies?.length ?? 0;
+  const ramTargetPct = telemetry && telemetry.ramTotalMB > 0
+    ? Math.min(98, Math.max(10, Math.round(((telemetry.ramTotalMB - appState.settings.standbyFreeRamThresholdMB) / telemetry.ramTotalMB) * 100)))
+    : 75;
+  const gpuTempPct = gpu?.available && gpu.tempC !== null ? Math.min(100, Math.max(0, gpu.tempC)) : 0;
+  const gpuTargetTemp = Math.min(98, Math.max(50, appState.settings.thermalAlertTempC || 85));
 
   return (
     <div className="space-y-6">
-      {/* Precision Hero Strip — Zero neon glow, crisp hairline state */}
+      {/* Precision Hero Strip with subtle ambient wash */}
       <section
-        className="card overflow-hidden"
+        className="card relative overflow-hidden"
         style={active ? { borderTopColor: 'var(--status-active)', borderTopWidth: '2px' } : undefined}
       >
-        <div className="p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-6">
+        <div
+          className="pointer-events-none absolute inset-0"
+          style={{
+            background: active
+              ? 'radial-gradient(ellipse 60% 80% at 15% 0%, rgba(34, 197, 94, 0.12), transparent 65%)'
+              : 'radial-gradient(ellipse 55% 80% at 15% 0%, var(--accent-soft), transparent 65%)'
+          }}
+        />
+        <div className="relative p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-6">
           <div className="space-y-1.5">
-            <div className="flex items-center gap-2 text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
+            <div className="flex flex-wrap items-center gap-2 text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
               <span
                 className="h-1.5 w-1.5 rounded-full"
                 style={{
-                  backgroundColor: active ? 'var(--status-active)' : 'var(--text-muted)'
+                  backgroundColor: active ? 'var(--status-active)' : 'var(--accent)'
                 }}
               />
               <span>{active ? 'Session Active' : 'Ready'}</span>
+              {active && (
+                <span className="rounded bg-emerald-500/15 border border-emerald-500/25 px-1.5 py-0.5 font-mono text-[10px] text-emerald-300 tabular-nums">
+                  {elapsedText}
+                </span>
+              )}
               {active && appState.snapshot?.detectedGame && (
-                <>
-                  <span>·</span>
-                  <span className="text-[var(--text-secondary)] normal-case tracking-normal">
-                    {appState.snapshot.detectedGame}
-                  </span>
-                </>
+                <span className="text-[var(--text-secondary)] normal-case tracking-normal">
+                  · {appState.snapshot.detectedGame}
+                </span>
               )}
               {active && appState.timerResolutionActiveMs > 0 && (
-                <>
-                  <span>·</span>
-                  <span className="font-mono text-[var(--text-secondary)]">
-                    {appState.timerResolutionActiveMs}ms timer
-                  </span>
-                </>
+                <span className="font-mono text-[var(--text-secondary)] normal-case">
+                  · {appState.timerResolutionActiveMs}ms
+                </span>
+              )}
+              {active && dscpCount > 0 && (
+                <span className="inline-flex items-center gap-1 rounded bg-white/[0.06] border border-[var(--border-hairline)] px-1.5 py-0.5 font-mono text-[10px] text-emerald-300 normal-case">
+                  <Shield className="h-2.5 w-2.5" /> DSCP 46 ({dscpCount})
+                </span>
               )}
             </div>
 
-            <h1 className="text-[22px] font-semibold tracking-tight text-[var(--text-primary)]">
+            <h1 className="font-display text-[26px] font-bold tracking-tight text-[var(--text-primary)] leading-tight">
               {active ? 'Performance mode is active' : 'System overview'}
             </h1>
             <p className="text-[13px] text-[var(--text-secondary)] max-w-lg">
               {active
-                ? `Running ${activePlanName}. All power, display, audio, and background app changes revert automatically on restore.`
+                ? `Running ${activePlanName}. All power, display, audio, DSCP, and background app changes revert automatically on restore.`
                 : `Active plan: ${activePlanName}. Engage to snapshot your configuration and optimize laptop resources safely.`}
             </p>
           </div>
@@ -311,13 +389,24 @@ export const Dashboard: React.FC<DashboardProps> = ({
             </button>
           </div>
 
-          <button
-            onClick={() => void onRefreshTelemetry()}
-            className="text-[var(--text-muted)] hover:text-[var(--text-primary)] p-1 rounded cursor-pointer transition"
-            title="Refresh telemetry"
-          >
-            <RefreshCw className="h-3.5 w-3.5" />
-          </button>
+          <div className="flex items-center gap-1.5">
+            <button
+              onClick={togglePause}
+              className="btn-subtle inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-[11px] font-medium cursor-pointer"
+              title={paused ? 'Resume live telemetry charts' : 'Pause live telemetry charts for inspection'}
+            >
+              {paused ? <Play className="h-3 w-3 text-amber-400" /> : <Pause className="h-3 w-3 text-[var(--text-muted)]" />}
+              {paused ? 'Resume Charts' : 'Pause'}
+            </button>
+            <button
+              onClick={() => void onRefreshTelemetry()}
+              className="text-[var(--text-muted)] hover:text-[var(--text-primary)] p-1.5 rounded-md hover:bg-white/[0.06] cursor-pointer transition"
+              title="Refresh telemetry"
+              aria-label="Refresh telemetry"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+            </button>
+          </div>
         </div>
       </section>
 
@@ -357,13 +446,13 @@ export const Dashboard: React.FC<DashboardProps> = ({
         </div>
       )}
 
-      {/* 4 Precision Telemetry Cards — Restrained unified palette */}
+      {/* 4 Precision Telemetry Cards — Streaming area charts + bullet target gauges */}
       <section className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
-        <div className="card p-4 flex flex-col justify-between gap-3">
+        <div className="card card-interactive p-4 flex flex-col justify-between gap-3">
           <div className="flex items-start justify-between">
             <div>
-              <div className="text-[11px] font-medium text-[var(--text-muted)]">CPU</div>
-              <div className="mt-1 text-2xl font-semibold font-mono tabular-nums tracking-tight text-[var(--text-primary)]">
+              <div className="text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">CPU</div>
+              <div className="mt-1 font-display text-[28px] leading-none font-bold tabular-nums tracking-tight text-[var(--text-primary)]">
                 {telemetry ? `${telemetry.cpuUsagePercent.toFixed(1)}%` : '—'}
               </div>
             </div>
@@ -371,17 +460,25 @@ export const Dashboard: React.FC<DashboardProps> = ({
               {telemetry ? `${telemetry.cpuCores}T` : ''}
             </span>
           </div>
-          <Sparkline data={cpuHistory} color="var(--accent)" max={100} />
+          <Sparkline
+            data={chartCpu}
+            color="var(--accent)"
+            max={100}
+            unit="%"
+            anomalyThreshold={90}
+            showLiveDot={!paused}
+            ariaLabel="CPU usage over time"
+          />
           <div className="text-[11px] text-[var(--text-muted)] truncate" title={telemetry?.cpuModel}>
             {telemetry?.cpuModel || 'Detecting…'}
           </div>
         </div>
 
-        <div className="card p-4 flex flex-col justify-between gap-3">
+        <div className="card card-interactive p-4 flex flex-col justify-between gap-3">
           <div className="flex items-start justify-between">
             <div>
-              <div className="text-[11px] font-medium text-[var(--text-muted)]">Memory</div>
-              <div className="mt-1 text-2xl font-semibold font-mono tabular-nums tracking-tight text-[var(--text-primary)]">
+              <div className="text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">Memory</div>
+              <div className="mt-1 font-display text-[28px] leading-none font-bold tabular-nums tracking-tight text-[var(--text-primary)]">
                 {telemetry ? `${telemetry.ramPercent.toFixed(1)}%` : '—'}
               </div>
             </div>
@@ -389,22 +486,51 @@ export const Dashboard: React.FC<DashboardProps> = ({
               {ramUsedGB} / {ramTotalGB} GB
             </span>
           </div>
-          <Sparkline data={ramHistory} color="var(--text-secondary)" max={100} />
-          <div className="text-[11px] text-[var(--text-muted)]">
-            {telemetry
-              ? `${Math.max(0, Math.round(((telemetry.ramTotalMB - telemetry.ramUsedMB) / 1024) * 10) / 10)} GB free`
-              : '—'}
+          <Sparkline
+            data={chartRam}
+            color="var(--text-secondary)"
+            max={100}
+            unit="%"
+            anomalyThreshold={90}
+            thresholdLine={ramTargetPct}
+            showLiveDot={!paused}
+            ariaLabel="Memory usage over time"
+          />
+          {/* Compact Bullet Target Gauge */}
+          <div className="space-y-1">
+            <div className="relative h-1.5 w-full rounded-full overflow-hidden flex bg-white/[0.06]">
+              <div className="h-full bg-emerald-500/25" style={{ width: '60%' }} />
+              <div className="h-full bg-amber-500/25" style={{ width: '25%' }} />
+              <div className="h-full bg-red-500/25" style={{ width: '15%' }} />
+              <div
+                className="absolute inset-y-0 left-0 bg-[var(--text-primary)]/85 transition-all duration-300"
+                style={{ width: `${Math.min(100, telemetry?.ramPercent ?? 0)}%` }}
+              />
+              <div
+                className="absolute -top-0.5 -bottom-0.5 w-[2px] bg-[var(--accent)]"
+                style={{ left: `${ramTargetPct}%` }}
+                title="Standby auto-clean threshold"
+              />
+            </div>
+            <div className="flex items-center justify-between text-[10px] font-mono text-[var(--text-muted)] tabular-nums">
+              <span>
+                {telemetry
+                  ? `${Math.max(0, Math.round(((telemetry.ramTotalMB - telemetry.ramUsedMB) / 1024) * 10) / 10)} GB free`
+                  : '—'}
+              </span>
+              <span>Clean &lt;{Math.round(appState.settings.standbyFreeRamThresholdMB / 1024)}GB</span>
+            </div>
           </div>
         </div>
 
         <div
-          className="card p-4 flex flex-col justify-between gap-3"
+          className="card card-interactive p-4 flex flex-col justify-between gap-3"
           style={isGpuHot ? { borderColor: 'rgba(239, 68, 68, 0.45)' } : undefined}
         >
           <div className="flex items-start justify-between">
             <div>
-              <div className="text-[11px] font-medium text-[var(--text-muted)]">GPU</div>
-              <div className="mt-1 text-2xl font-semibold font-mono tabular-nums tracking-tight text-[var(--text-primary)]">
+              <div className="text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">GPU</div>
+              <div className="mt-1 font-display text-[28px] leading-none font-bold tabular-nums tracking-tight text-[var(--text-primary)]">
                 {gpu?.available && gpu.usagePercent !== null ? `${gpu.usagePercent.toFixed(0)}%` : 'N/A'}
               </div>
             </div>
@@ -419,26 +545,56 @@ export const Dashboard: React.FC<DashboardProps> = ({
               )}
             </div>
           </div>
-          <Sparkline data={gpuHistory} color={isGpuHot ? 'var(--status-danger)' : 'var(--accent)'} max={100} />
-          <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
-            <span className="truncate">
-              {gpu?.available && gpu.vramUsedMB !== null && gpu.vramTotalMB !== null
-                ? `${(gpu.vramUsedMB / 1024).toFixed(1)}/${(gpu.vramTotalMB / 1024).toFixed(1)} GB VRAM`
-                : gpu?.name || '—'}
-            </span>
-            {gpu?.thermalThrottling && (
-              <span className="inline-flex items-center gap-0.5 text-[10px] font-medium text-red-400 shrink-0">
-                <Flame className="h-3 w-3" /> Throttle
+          <Sparkline
+            data={chartGpu}
+            color={isGpuHot ? 'var(--status-danger)' : 'var(--accent)'}
+            max={100}
+            unit="%"
+            anomalyThreshold={95}
+            showLiveDot={!paused}
+            ariaLabel="GPU usage over time"
+          />
+          {/* Compact Thermal Bullet Gauge */}
+          <div className="space-y-1">
+            <div className="relative h-1.5 w-full rounded-full overflow-hidden flex bg-white/[0.06]">
+              <div className="h-full bg-emerald-500/25" style={{ width: '65%' }} />
+              <div className="h-full bg-amber-500/25" style={{ width: '20%' }} />
+              <div className="h-full bg-red-500/25" style={{ width: '15%' }} />
+              <div
+                className="absolute inset-y-0 left-0 transition-all duration-300"
+                style={{
+                  width: `${gpuTempPct}%`,
+                  backgroundColor: isGpuHot ? 'var(--status-danger)' : 'var(--accent)'
+                }}
+              />
+              <div
+                className="absolute -top-0.5 -bottom-0.5 w-[2px] bg-white"
+                style={{ left: `${gpuTargetTemp}%` }}
+                title={`Alert threshold: ${gpuTargetTemp}°C`}
+              />
+            </div>
+            <div className="flex items-center justify-between gap-2 text-[10px] font-mono text-[var(--text-muted)]">
+              <span className="truncate">
+                {gpu?.available && gpu.vramUsedMB !== null && gpu.vramTotalMB !== null
+                  ? `${(gpu.vramUsedMB / 1024).toFixed(1)}/${(gpu.vramTotalMB / 1024).toFixed(1)}GB`
+                  : gpu?.name || '—'}
               </span>
-            )}
+              {gpu?.thermalThrottling ? (
+                <span className="inline-flex items-center gap-0.5 text-red-400 shrink-0 font-semibold">
+                  <Flame className="h-3 w-3" /> Hot
+                </span>
+              ) : (
+                <span className="shrink-0">Alert {gpuTargetTemp}°C</span>
+              )}
+            </div>
           </div>
         </div>
 
-        <div className="card p-4 flex flex-col justify-between gap-3">
+        <div className="card card-interactive p-4 flex flex-col justify-between gap-3">
           <div className="flex items-start justify-between">
             <div>
-              <div className="text-[11px] font-medium text-[var(--text-muted)]">Network</div>
-              <div className="mt-1 text-2xl font-semibold font-mono tabular-nums tracking-tight text-[var(--text-primary)]">
+              <div className="text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">Network</div>
+              <div className="mt-1 font-display text-[28px] leading-none font-bold tabular-nums tracking-tight text-[var(--text-primary)]">
                 {net?.pingMs != null ? `${net.pingMs} ms` : '—'}
               </div>
             </div>
@@ -447,9 +603,14 @@ export const Dashboard: React.FC<DashboardProps> = ({
             </span>
           </div>
           <Sparkline
-            data={pingHistory}
+            data={chartPing}
             color={net?.pingMs != null && net.pingMs > 100 ? 'var(--status-danger)' : 'var(--text-secondary)'}
-            max={Math.max(120, ...pingHistory, 60)}
+            max={Math.max(120, ...chartPing, 60)}
+            unit="ms"
+            anomalyThreshold={100}
+            thresholdLine={60}
+            showLiveDot={!paused}
+            ariaLabel="Network ping over time"
           />
           <div className="text-[11px] font-mono text-[var(--text-muted)] tabular-nums">
             jitter {net?.jitterMs != null ? `${net.jitterMs}ms` : '—'} · loss {net?.packetLossPercent ?? 0}%
@@ -620,9 +781,10 @@ export const Dashboard: React.FC<DashboardProps> = ({
                   <Download className="h-3 w-3" /> JSON
                 </button>
                 <button
-                  onClick={() => void onClearHistory()}
+                  onClick={() => setConfirmClearOpen(true)}
                   className="text-[var(--text-muted)] hover:text-red-400 cursor-pointer"
                   aria-label="Clear history"
+                  title="Clear session history"
                 >
                   <Trash2 className="h-3 w-3" />
                 </button>
@@ -726,6 +888,49 @@ export const Dashboard: React.FC<DashboardProps> = ({
           )}
         </div>
       </section>
+
+      {/* Safe Destructive Confirmation Dialog */}
+      {confirmClearOpen && (
+        <div
+          className="cinema-backdrop-fade fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-sm px-4"
+          onClick={() => setConfirmClearOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Clear session history"
+            className="cinema-view-enter w-full max-w-sm rounded-2xl bg-[#101015] border border-[var(--border-strong)] p-5 space-y-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="space-y-1">
+              <h3 className="font-display text-base font-bold text-[var(--text-primary)]">
+                Clear session history?
+              </h3>
+              <p className="text-xs text-[var(--text-secondary)]">
+                This permanently removes {appState.sessionHistory.length} recorded gaming session(s) and their FPS/temperature timelines.
+              </p>
+            </div>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                onClick={() => setConfirmClearOpen(false)}
+                className="btn-subtle rounded-lg px-3.5 py-1.5 text-xs font-medium cursor-pointer"
+              >
+                Keep history
+              </button>
+              <button
+                onClick={() => {
+                  setConfirmClearOpen(false);
+                  void onClearHistory();
+                  showToast('Session history cleared.');
+                }}
+                className="rounded-lg bg-red-500 hover:bg-red-400 px-3.5 py-1.5 text-xs font-semibold text-white transition cursor-pointer"
+              >
+                Clear history
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

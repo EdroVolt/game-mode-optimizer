@@ -92,7 +92,7 @@ export interface BatteryHealthInfo {
 export interface DiscoveredGame {
   title: string;
   exeName: string;
-  launcher: 'Steam' | 'Epic' | 'Riot' | 'Xbox' | 'GOG';
+  launcher: 'Steam' | 'Epic' | 'Riot' | 'EA' | 'Ubisoft' | 'Xbox' | 'GOG' | 'Custom';
   installDir: string;
   launchUri: string | null;
   exePath: string | null;
@@ -426,6 +426,8 @@ export interface GameModeApi {
   openRouterAdmin: (gatewayIp: string) => Promise<{ ok: boolean; message?: string }>;
   // v5.2
   getGameArtwork: (appId: string) => Promise<GameArtworkAssets>;
+  // v6.0.1
+  resolveGameArtwork: (title: string, appId?: string | null) => Promise<GameArtworkAssets>;
   windowSetFullScreen: (fullScreen: boolean) => void;
   windowMinimize: () => void;
   windowMaximize: () => void;

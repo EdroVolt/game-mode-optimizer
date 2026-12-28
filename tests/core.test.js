@@ -10,7 +10,14 @@ const {
   isProcessProtected
 } = require('../dist-electron/services/processes.js');
 const {
+  cleanGameTitleForSearch,
+  pickBestSteamSearchMatch
+} = require('../dist-electron/services/gameArtwork.js');
+const {
   findSteamAppArtworkFiles,
+  inferLauncherFromPath,
+  isLauncherOrNonGameName,
+  parseRegistryUninstallJson,
   parseSteamLibraryFolders,
   parseSteamAcfManifest,
   parseGogInfoJson
@@ -637,4 +644,55 @@ test('findSteamAppArtworkFiles handles flat and nested Steam librarycache layout
 
 test('DEFAULT_SETTINGS enables console UI sounds by default', () => {
   assert.equal(DEFAULT_SETTINGS.consoleSoundEnabled, true);
+});
+
+test('universal game scanner helpers infer launchers, skip non-games, and parse registry JSON', () => {
+  assert.equal(inferLauncherFromPath('C:\\Program Files\\Epic Games\\Control'), 'Epic');
+  assert.equal(inferLauncherFromPath('D:\\windows_games\\EpicGames\\GTAV'), 'Epic');
+  assert.equal(inferLauncherFromPath('C:\\Program Files\\EA Games\\ItTakesTwo'), 'EA');
+  assert.equal(inferLauncherFromPath("C:\\Program Files (x86)\\Ubisoft\\Ubisoft Game Launcher\\games\\ACS"), 'Ubisoft');
+  assert.equal(inferLauncherFromPath('D:\\windows_games\\Riot Games\\VALORANT\\live'), 'Riot');
+  assert.equal(inferLauncherFromPath('D:\\windows_games\\TheWitcher3'), 'Custom');
+
+  assert.equal(isLauncherOrNonGameName('Epic Games Launcher'), true);
+  assert.equal(isLauncherOrNonGameName('GOG GALAXY'), true);
+  assert.equal(isLauncherOrNonGameName('Ubisoft Connect'), true);
+  assert.equal(isLauncherOrNonGameName('Red Dead Redemption 2'), false);
+
+  const parsed = parseRegistryUninstallJson(JSON.stringify([
+    { DisplayName: 'Epic Games Launcher', InstallLocation: 'C:\\Program Files\\Epic Games' },
+    { DisplayName: 'Control', InstallLocation: 'C:\\Program Files\\Epic Games\\Control' },
+    { DisplayName: 'The Witcher 3: Wild Hunt - Remastered', InstallLocation: 'D:\\windows_games\\TheWitcher3' }
+  ]));
+  assert.equal(parsed.length, 2);
+  assert.equal(parsed[0].displayName, 'Control');
+  assert.equal(parsed[1].displayName, 'The Witcher 3: Wild Hunt - Remastered');
+});
+
+test('gameArtwork helpers clean titles and pick accurate Steam store matches', () => {
+  assert.equal(cleanGameTitleForSearch('The Witcher 3: Wild Hunt - Remastered'), 'The Witcher 3: Wild Hunt');
+  assert.equal(cleanGameTitleForSearch('Batman™ Arkham Knight'), 'Batman Arkham Knight');
+  assert.equal(cleanGameTitleForSearch('Shadow of the Tomb Raider: Definitive Edition'), 'Shadow of the Tomb Raider');
+
+  assert.equal(
+    pickBestSteamSearchMatch('Control', [
+      { id: 3669870, name: 'CONTROL Resonant' },
+      { id: 870780, name: 'Control Ultimate Edition' }
+    ]),
+    870780
+  );
+
+  assert.equal(
+    pickBestSteamSearchMatch('League of Legends', [
+      { id: 1276790, name: 'Ruined King: A League of Legends Story™' }
+    ]),
+    null
+  );
+
+  assert.equal(
+    pickBestSteamSearchMatch('Batman™ Arkham Knight', [
+      { id: 208650, name: 'Batman™: Arkham Knight' }
+    ]),
+    208650
+  );
 });

@@ -53,6 +53,7 @@ import {
   extractAccentFromImageUrl,
   fallbackAccentForTitle
 } from '../utils/extractDominantColor';
+import { BootIntro } from './BootIntro';
 
 interface ConsoleModeProps {
   appState: AppState;
@@ -73,7 +74,7 @@ type ConsoleTab = 'library' | 'performance' | 'system';
 interface LibraryEntry {
   title: string;
   exeName: string;
-  launcher: 'Steam' | 'Epic' | 'Riot' | 'Xbox' | 'GOG' | 'Custom';
+  launcher: 'Steam' | 'Epic' | 'Riot' | 'EA' | 'Ubisoft' | 'Xbox' | 'GOG' | 'Custom';
   launchUri: string | null;
   exePath: string | null;
   appId: string | null;
@@ -134,6 +135,7 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
   const [accentRgb, setAccentRgb] = useState<[number, number, number]>([56, 189, 248]);
 
   // Cinematic launch splash state
+  const [showBoot, setShowBoot] = useState(true);
   const [launchingGame, setLaunchingGame] = useState<LibraryEntry | null>(null);
   const [launchStep, setLaunchStep] = useState(0);
 
@@ -176,21 +178,22 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
       const games = await window.gameModeApi.scanInstalledGames();
       setDiscovered(games);
 
-      const appIds = games
-        .map((g) => g.appId)
-        .filter((id): id is string => Boolean(id));
-
-      if (appIds.length > 0) {
+      // Resolve artwork progressively in batches of 6 for ALL games (Steam & non-Steam)
+      const BATCH_SIZE = 6;
+      for (let i = 0; i < games.length; i += BATCH_SIZE) {
+        const batch = games.slice(i, i + BATCH_SIZE);
         const results = await Promise.all(
-          appIds.map(async (id) => ({
-            id,
-            assets: await window.gameModeApi.getGameArtwork(id)
+          batch.map(async (g) => ({
+            key: g.exeName.toLowerCase(),
+            assets: await window.gameModeApi.resolveGameArtwork(g.title, g.appId)
           }))
         );
         setArtCache((prev) => {
           const next = { ...prev };
           for (const item of results) {
-            next[item.id] = item.assets;
+            if (item.assets.heroUrl || item.assets.coverUrl || item.assets.logoUrl) {
+              next[item.key] = item.assets;
+            }
           }
           return next;
         });
@@ -253,13 +256,15 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
   const resolveHeroUrl = useCallback(
     (game: LibraryEntry | null): string | null => {
       if (!game) return null;
-      const custom = appState.settings.customGameArt?.[game.exeName.toLowerCase()];
+      const key = game.exeName.toLowerCase();
+      const custom = appState.settings.customGameArt?.[key];
       if (custom) return custom;
+
+      const resolved = artCache[key];
+      if (resolved?.heroUrl && !brokenAssets[`${key}:heroUrl`]) return resolved.heroUrl;
+      if (resolved?.coverUrl && !brokenAssets[`${key}:coverUrl`]) return resolved.coverUrl;
+
       if (!game.appId) return null;
-
-      const local = artCache[game.appId]?.heroUrl;
-      if (local) return local;
-
       const heroCdnKey = `${game.appId}:hero`;
       if (!brokenAssets[heroCdnKey]) {
         return `https://cdn.cloudflare.steamstatic.com/steam/apps/${game.appId}/library_hero.jpg`;
@@ -275,13 +280,15 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
 
   const resolveCoverUrl = useCallback(
     (game: LibraryEntry): string | null => {
-      const custom = appState.settings.customGameArt?.[game.exeName.toLowerCase()];
+      const key = game.exeName.toLowerCase();
+      const custom = appState.settings.customGameArt?.[key];
       if (custom) return custom;
+
+      const resolved = artCache[key];
+      if (resolved?.coverUrl && !brokenAssets[`${key}:coverUrl`]) return resolved.coverUrl;
+      if (resolved?.heroUrl && !brokenAssets[`${key}:heroUrl`]) return resolved.heroUrl;
+
       if (!game.appId) return null;
-
-      const local = artCache[game.appId]?.coverUrl;
-      if (local) return local;
-
       const coverCdnKey = `${game.appId}:cover`;
       if (!brokenAssets[coverCdnKey]) {
         return `https://cdn.cloudflare.steamstatic.com/steam/apps/${game.appId}/library_600x900_2x.jpg`;
@@ -297,10 +304,12 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
 
   const resolveLogoUrl = useCallback(
     (game: LibraryEntry | null): string | null => {
-      if (!game || !game.appId) return null;
-      const local = artCache[game.appId]?.logoUrl;
-      if (local) return local;
+      if (!game) return null;
+      const key = game.exeName.toLowerCase();
+      const resolved = artCache[key];
+      if (resolved?.logoUrl && !brokenAssets[`${key}:logoUrl`]) return resolved.logoUrl;
 
+      if (!game.appId) return null;
       const logoCdnKey = `${game.appId}:logo`;
       if (!brokenAssets[logoCdnKey]) {
         return `https://cdn.cloudflare.steamstatic.com/steam/apps/${game.appId}/logo.png`;
@@ -775,6 +784,12 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
 
   const handleNavAction = useCallback(
     (action: NavAction) => {
+      if (showBoot) {
+        if (action === 'confirm' || action === 'back' || action === 'menu') {
+          setShowBoot(false);
+        }
+        return;
+      }
       if (launchingRef.current) return;
 
       if (action === 'menu') {
@@ -902,6 +917,7 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
       selectedGameIdx,
       selectedPerfIdx,
       selectedSysIdx,
+      showBoot,
       soundEnabled,
       systemCards,
       toggleGamingMode
@@ -916,15 +932,27 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
   const activeTabIdx = TABS.indexOf(activeTab);
 
   const handleHeroImgError = (url: string | null) => {
-    if (!focusedGame?.appId || !url) return;
-    if (url.includes('library_hero.jpg')) markBroken(`${focusedGame.appId}:hero`);
-    else if (url.includes('header.jpg')) markBroken(`${focusedGame.appId}:header`);
+    if (!focusedGame || !url) return;
+    const key = focusedGame.exeName.toLowerCase();
+    const cached = artCache[key];
+    if (cached?.heroUrl === url) markBroken(`${key}:heroUrl`);
+    else if (cached?.coverUrl === url) markBroken(`${key}:coverUrl`);
+    if (focusedGame.appId) {
+      if (url.includes('library_hero.jpg')) markBroken(`${focusedGame.appId}:hero`);
+      else if (url.includes('header.jpg')) markBroken(`${focusedGame.appId}:header`);
+    }
   };
 
   const handleCoverImgError = (game: LibraryEntry, url: string | null) => {
-    if (!game.appId || !url) return;
-    if (url.includes('library_600x900')) markBroken(`${game.appId}:cover`);
-    else if (url.includes('header.jpg')) markBroken(`${game.appId}:header`);
+    if (!url) return;
+    const key = game.exeName.toLowerCase();
+    const cached = artCache[key];
+    if (cached?.coverUrl === url) markBroken(`${key}:coverUrl`);
+    else if (cached?.heroUrl === url) markBroken(`${key}:heroUrl`);
+    if (game.appId) {
+      if (url.includes('library_600x900')) markBroken(`${game.appId}:cover`);
+      else if (url.includes('header.jpg')) markBroken(`${game.appId}:header`);
+    }
   };
 
   const launchChecklist = [
@@ -1165,11 +1193,14 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
                     <img
                       src={focusedLogoUrl}
                       alt={focusedGame.title}
-                      onError={() => focusedGame.appId && markBroken(`${focusedGame.appId}:logo`)}
+                      onError={() => {
+                        if (focusedGame.appId) markBroken(`${focusedGame.appId}:logo`);
+                        markBroken(`${focusedGame.exeName.toLowerCase()}:logoUrl`);
+                      }}
                       className="max-h-28 max-w-md object-contain object-left drop-shadow-[0_12px_32px_rgba(0,0,0,0.88)]"
                     />
                   ) : (
-                    <h1 className="text-5xl lg:text-6xl font-bold tracking-tight text-white drop-shadow-[0_8px_28px_rgba(0,0,0,0.85)] leading-tight">
+                    <h1 className="font-display text-5xl lg:text-6xl font-bold tracking-tight text-white drop-shadow-[0_8px_28px_rgba(0,0,0,0.85)] leading-tight">
                       {focusedGame.title}
                     </h1>
                   )}
@@ -1362,7 +1393,7 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
                   <span className="inline-flex items-center gap-2"><Cpu className="h-3.5 w-3.5" /> CPU</span>
                   <span className="font-mono text-[10px] text-zinc-400">Load</span>
                 </div>
-                <div className="text-3xl font-semibold font-mono tabular-nums text-white">
+                <div className="font-display text-3xl font-bold tabular-nums text-white">
                   {telemetry ? `${telemetry.cpuUsagePercent.toFixed(1)}%` : '—'}
                 </div>
                 <div className="h-1.5 w-full rounded-full bg-white/[0.08] overflow-hidden">
@@ -1386,7 +1417,7 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
                   <span className="inline-flex items-center gap-2"><MemoryStick className="h-3.5 w-3.5" /> Memory</span>
                   <span className="font-mono text-[10px] text-zinc-400">RAM</span>
                 </div>
-                <div className="text-3xl font-semibold font-mono tabular-nums text-white">
+                <div className="font-display text-3xl font-bold tabular-nums text-white">
                   {telemetry ? `${telemetry.ramPercent.toFixed(0)}%` : '—'}
                 </div>
                 <div className="h-1.5 w-full rounded-full bg-white/[0.08] overflow-hidden">
@@ -1412,7 +1443,7 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
                     {gpu?.available && gpu.powerDrawW != null ? `${Math.round(gpu.powerDrawW)} W` : 'Temp'}
                   </span>
                 </div>
-                <div className="text-3xl font-semibold font-mono tabular-nums flex items-baseline gap-2 text-white">
+                <div className="font-display text-3xl font-bold tabular-nums flex items-baseline gap-2 text-white">
                   <span>{gpu?.available && gpu.usagePercent != null ? `${gpu.usagePercent.toFixed(0)}%` : 'N/A'}</span>
                   {gpu?.available && gpu.tempC != null && (
                     <span className={`text-lg ${gpu.thermalThrottling ? 'text-red-400' : 'text-zinc-300'}`}>
@@ -1448,7 +1479,7 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
                     {net?.jitterMs != null ? `±${net.jitterMs}ms` : 'Ping'}
                   </span>
                 </div>
-                <div className="text-3xl font-semibold font-mono tabular-nums text-white">
+                <div className="font-display text-3xl font-bold tabular-nums text-white">
                   {net?.pingMs != null ? `${net.pingMs} ms` : '—'}
                 </div>
                 <div className="text-[11px] font-mono text-zinc-400">
@@ -1567,6 +1598,9 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
             }}
           >
             <div
+              role="dialog"
+              aria-modal="true"
+              aria-label="Control Center"
               className="cinema-drawer-enter w-[360px] h-full bg-[#0a0a0e]/84 backdrop-blur-2xl border-l border-white/12 p-6 flex flex-col justify-between shadow-2xl"
               onClick={(e) => e.stopPropagation()}
             >
@@ -1709,7 +1743,7 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
                 <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-zinc-300">
                   Optimizing &amp; Launching
                 </div>
-                <h2 className="mt-1.5 text-3xl font-bold text-white tracking-tight">
+                <h2 className="font-display mt-1.5 text-3xl font-bold text-white tracking-tight">
                   {launchingGame.title}
                 </h2>
                 <div className="relative mt-4 h-1 w-48 mx-auto rounded-full bg-white/10 overflow-hidden">
@@ -1784,6 +1818,14 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
           Control Center
         </span>
       </footer>
+
+      {showBoot && (
+        <BootIntro
+          variant="console"
+          soundEnabled={soundEnabled}
+          onComplete={() => setShowBoot(false)}
+        />
+      )}
     </div>
   );
 };

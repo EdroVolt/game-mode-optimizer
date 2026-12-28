@@ -1,6 +1,13 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { Check, FolderOpen, Gamepad2, ImagePlus, Play, Plus, ScanSearch, X } from 'lucide-react';
-import type { AppSettings, AppState, DiscoveredGame, GameProfilePreset, ProcessGroup } from '../../electron/types';
+import type {
+  AppSettings,
+  AppState,
+  DiscoveredGame,
+  GameArtworkAssets,
+  GameProfilePreset,
+  ProcessGroup
+} from '../../electron/types';
 
 interface GameAutoDetectProps {
   appState: AppState;
@@ -25,6 +32,8 @@ export const GameAutoDetect: React.FC<GameAutoDetectProps> = ({ appState, onUpda
   const [runningProcesses, setRunningProcesses] = useState<ProcessGroup[]>([]);
   const [scanning, setScanning] = useState(false);
   const [discovered, setDiscovered] = useState<DiscoveredGame[] | null>(null);
+  const [artMap, setArtMap] = useState<Record<string, GameArtworkAssets>>({});
+  const [brokenArt, setBrokenArt] = useState<Record<string, boolean>>({});
   const [launchNotice, setLaunchNotice] = useState<string | null>(null);
 
   const addGame = async (exeName: string) => {
@@ -40,13 +49,53 @@ export const GameAutoDetect: React.FC<GameAutoDetectProps> = ({ appState, onUpda
     if (toAdd.length) await onUpdateSettings({ watchedGames: [...settings.watchedGames, ...toAdd] });
   };
 
-  const handleScanInstalled = async () => {
+  const handleScanInstalled = useCallback(async () => {
     setScanning(true);
     try {
-      setDiscovered(await window.gameModeApi.scanInstalledGames());
+      const games = await window.gameModeApi.scanInstalledGames();
+      setDiscovered(games);
+
+      // Resolve artwork progressively in batches of 6 for ALL games (Steam & non-Steam)
+      const BATCH_SIZE = 6;
+      for (let i = 0; i < games.length; i += BATCH_SIZE) {
+        const batch = games.slice(i, i + BATCH_SIZE);
+        const res = await Promise.all(
+          batch.map(async (game) => ({
+            key: game.exeName.toLowerCase(),
+            assets: await window.gameModeApi.resolveGameArtwork(game.title, game.appId)
+          }))
+        );
+        setArtMap((prev) => {
+          const next = { ...prev };
+          for (const item of res) {
+            if (item.assets.heroUrl || item.assets.coverUrl || item.assets.logoUrl) {
+              next[item.key] = item.assets;
+            }
+          }
+          return next;
+        });
+      }
     } finally {
       setScanning(false);
     }
+  }, []);
+
+  useEffect(() => {
+    void handleScanInstalled();
+  }, [handleScanInstalled]);
+
+  const resolveCardArt = (game: DiscoveredGame): string | null => {
+    const key = game.exeName.toLowerCase();
+    const custom = settings.customGameArt?.[key];
+    if (custom) return custom;
+    if (brokenArt[key]) return null;
+    const resolved = artMap[key];
+    if (resolved?.heroUrl) return resolved.heroUrl;
+    if (resolved?.coverUrl) return resolved.coverUrl;
+    if (game.appId) {
+      return `https://cdn.cloudflare.steamstatic.com/steam/apps/${game.appId}/header.jpg`;
+    }
+    return null;
   };
 
   const handleLaunchOptimized = async (game: DiscoveredGame) => {
@@ -92,9 +141,9 @@ export const GameAutoDetect: React.FC<GameAutoDetectProps> = ({ appState, onUpda
     <div className="space-y-5">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-[20px] font-semibold tracking-tight text-[var(--text-primary)]">Games Hub</h1>
+          <h1 className="font-display text-[24px] font-bold tracking-tight text-[var(--text-primary)]">Games Hub</h1>
           <p className="text-[13px] text-[var(--text-secondary)] mt-0.5">
-            Scan Steam, Epic, and Riot libraries or auto-engage Gaming Mode when a watched executable starts.
+            Auto-discovers games across Steam, Epic, Riot, EA, Ubisoft, Xbox, GOG, and local game folders.
           </p>
         </div>
         <label className="inline-flex items-center gap-2.5 text-xs font-medium text-[var(--text-primary)] cursor-pointer">
@@ -145,29 +194,66 @@ export const GameAutoDetect: React.FC<GameAutoDetectProps> = ({ appState, onUpda
               No Steam, Epic, or Riot games found in default directories. Add an executable below.
             </div>
           ) : (
-            <div className="divide-y divide-[var(--border-hairline)] max-h-64 overflow-y-auto">
+            <div className="p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
               {discovered.map((game) => {
                 const added = settings.watchedGames.some((g) => g.toLowerCase() === game.exeName.toLowerCase());
+                const art = resolveCardArt(game);
+                const preset = getGamePreset(game.exeName);
+                const presetLabel =
+                  preset === 'competitive' ? 'Competitive' : preset === 'thermal_cool' ? 'Cool & Quiet' : 'Default';
                 return (
-                  <div key={`${game.launcher}-${game.exeName}`} className="px-5 py-3 flex items-center justify-between gap-4 hover:bg-white/[0.02]">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span className="text-[13px] font-medium text-[var(--text-primary)] truncate">{game.title}</span>
-                        <span className="text-[10px] font-medium text-[var(--text-muted)] uppercase">{game.launcher}</span>
-                      </div>
-                      <div className="text-[11px] font-mono text-[var(--text-muted)] truncate">{game.exeName}</div>
+                  <div
+                    key={`${game.launcher}-${game.exeName}`}
+                    className="card-interactive group relative aspect-[16/10] rounded-xl overflow-hidden border border-[var(--border-hairline)] bg-[var(--bg-elevated)] flex flex-col justify-between"
+                  >
+                    {art ? (
+                      <img
+                        src={art}
+                        alt={game.title}
+                        onError={() =>
+                          setBrokenArt((prev) => ({ ...prev, [game.exeName.toLowerCase()]: true }))
+                        }
+                        className="absolute inset-0 h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
+                      />
+                    ) : (
+                      <div className="absolute inset-0 bg-gradient-to-br from-zinc-800 to-zinc-950" />
+                    )}
+                    <div className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-white/35 to-transparent" />
+                    <div className="absolute inset-0 bg-gradient-to-t from-black/92 via-black/45 to-black/15" />
+
+                    <div className="relative z-10 p-3 flex items-center justify-between gap-2">
+                      <span className="rounded-full bg-black/55 border border-white/15 backdrop-blur-md px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-200">
+                        {game.launcher}
+                      </span>
+                      <span className="rounded-full bg-black/55 border border-white/12 backdrop-blur-md px-2 py-0.5 text-[10px] font-mono text-zinc-300">
+                        {presetLabel}
+                      </span>
                     </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <button onClick={() => void handleLaunchOptimized(game)} className="btn-accent inline-flex items-center gap-1 rounded-md px-3 py-1 text-[11px] cursor-pointer">
-                        <Play className="h-3 w-3 fill-current" /> Play
-                      </button>
-                      <button
-                        disabled={added}
-                        onClick={() => void addGame(game.exeName)}
-                        className="btn-subtle rounded-md px-2.5 py-1 text-[11px] cursor-pointer disabled:opacity-40"
-                      >
-                        {added ? 'Watched' : 'Watch'}
-                      </button>
+
+                    <div className="relative z-10 p-3.5 space-y-2.5">
+                      <div>
+                        <div className="font-display text-base font-bold text-white truncate drop-shadow">
+                          {game.title}
+                        </div>
+                        <div className="text-[10px] font-mono text-zinc-300/80 truncate">{game.exeName}</div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          onClick={() => void handleLaunchOptimized(game)}
+                          className="btn-accent flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs cursor-pointer"
+                          aria-label={`Play ${game.title}`}
+                        >
+                          <Play className="h-3 w-3 fill-current" /> Play
+                        </button>
+                        <button
+                          disabled={added}
+                          onClick={() => void addGame(game.exeName)}
+                          className="btn-subtle rounded-lg px-2.5 py-1.5 text-[11px] cursor-pointer disabled:opacity-60"
+                          aria-label={added ? `${game.title} watched` : `Watch ${game.title}`}
+                        >
+                          {added ? 'Watched' : 'Watch'}
+                        </button>
+                      </div>
                     </div>
                   </div>
                 );

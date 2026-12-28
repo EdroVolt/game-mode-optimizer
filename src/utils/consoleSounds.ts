@@ -150,3 +150,48 @@ export function playLaunchSwell(enabled: boolean): void {
     // Silent fallback
   }
 }
+
+export function playBootChime(enabled: boolean): void {
+  if (!enabled) return;
+  try {
+    const ctx = getAudioContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    // Warm low pad (D3)
+    const pad = ctx.createOscillator();
+    const padGain = ctx.createGain();
+    pad.type = 'sine';
+    pad.frequency.setValueAtTime(146.83, now);
+    padGain.gain.setValueAtTime(0.0001, now);
+    padGain.gain.linearRampToValueAtTime(0.055, now + 0.12);
+    padGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.92);
+    pad.connect(padGain);
+    padGain.connect(ctx.destination);
+    pad.start(now);
+    pad.stop(now + 0.95);
+
+    // Ascending crystalline chord (D4 -> A4 -> D5)
+    const notes: [number, number, number][] = [
+      [293.66, 0.08, 0.045],
+      [440.0, 0.19, 0.04],
+      [587.33, 0.31, 0.05]
+    ];
+    for (const [freq, delay, vol] of notes) {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      const start = now + delay;
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, start);
+      gain.gain.setValueAtTime(0.0001, start);
+      gain.gain.linearRampToValueAtTime(vol, start + 0.05);
+      gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.65);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(start);
+      osc.stop(start + 0.68);
+    }
+  } catch {
+    // Silent fallback
+  }
+}
