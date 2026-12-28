@@ -75,7 +75,7 @@ export async function relaunchAsAdmin(execPath: string, args: string[]): Promise
   }
 }
 
-function parsePowerPlanLine(line: string): PowerPlanInfo | null {
+export function parsePowerPlanLine(line: string): PowerPlanInfo | null {
   // Example: "Power Scheme GUID: 381b4222-f694-41f0-9685-ff5bb260df2e  (Balanced) *"
   const match = line.match(/Power Scheme GUID:\s*([0-9a-fA-F-]{36})\s+\(([^)]+)\)(\s*\*)?/i);
   if (!match) return null;
@@ -291,15 +291,19 @@ export async function flushDns(): Promise<{ ok: boolean; message: string }> {
   }
 }
 
+export function parseServiceState(stdout: string): ServiceState {
+  if (/STATE\s*:\s*\d+\s+RUNNING/i.test(stdout)) return 'RUNNING';
+  if (/STATE\s*:\s*\d+\s+STOPPED/i.test(stdout)) return 'STOPPED';
+  return 'UNKNOWN';
+}
+
 async function queryServiceState(name: string): Promise<ServiceState> {
   try {
     const { stdout } = await execFileAsync('sc', ['query', name], {
       windowsHide: true,
       timeout: 4000
     });
-    if (/STATE\s*:\s*\d+\s+RUNNING/i.test(stdout)) return 'RUNNING';
-    if (/STATE\s*:\s*\d+\s+STOPPED/i.test(stdout)) return 'STOPPED';
-    return 'UNKNOWN';
+    return parseServiceState(stdout);
   } catch {
     return 'UNKNOWN';
   }

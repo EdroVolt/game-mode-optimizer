@@ -124,8 +124,13 @@ flowchart LR
 ### Project Structure
 
 ```text
-├── .github/workflows/
-│   └── release.yml                # Tag-triggered Windows CI build & GitHub Release
+├── .github/
+│   ├── dependabot.yml             # Weekly npm & GitHub Actions update PRs
+│   ├── PULL_REQUEST_TEMPLATE.md   # PR verification checklist
+│   ├── ISSUE_TEMPLATE/            # Bug report & feature request templates
+│   └── workflows/
+│       ├── ci.yml                 # Lint, typecheck, test & build on PR / main
+│       └── release.yml            # Tag-triggered Windows installer + SHA256SUMS.txt
 ├── build/
 │   ├── icon.ico                   # Packaged Windows application icon
 │   └── icon.png                   # High-res icon used in README & installer
@@ -140,6 +145,7 @@ flowchart LR
 │       ├── gameArtwork.ts         # Cross-launcher artwork lookup & cache
 │       ├── gameScanner.ts         # Steam/Epic/Riot/EA/Ubisoft/Xbox/GOG scanner
 │       ├── gameWatcher.ts         # Auto-detect running games & trigger sessions
+│       ├── logger.ts              # Rotating crash & diagnostic file logger
 │       ├── network.ts             # TCP ping monitor & 20-probe burst test
 │       ├── networkQos.ts          # Router detection, speed test & DSCP 46 NetQoS
 │       ├── portableSync.ts        # Portable cloud-folder profile bundle sync
@@ -148,11 +154,17 @@ flowchart LR
 │       ├── startup.ts             # Reversible HKCU / HKLM startup manager
 │       ├── telemetry.ts           # CPU, temp, RAM, nvidia-smi & Win32 GPU perf
 │       ├── tweaks.ts              # Power plans, registry tweaks & service control
-│       ├── updater.ts             # GitHub Releases update check & installer
-│       ├── win32Helper.ts         # Timer lock, standby purge, suspend, Hz & audio
+│       ├── updater.ts             # GitHub Releases updater + SHA-256 verification
+│       ├── win32Audio.ts          # Core Audio endpoint listing & switching
+│       ├── win32Display.ts        # Display refresh rate, resolution & HDR P/Invoke
+│       ├── win32Helper.ts         # Barrel re-export for Win32 helpers
+│       ├── win32Process.ts        # Timer lock, standby purge, suspend & affinity
+│       ├── win32Ps.ts             # Base64 PowerShell encoding helpers
 │       └── xinputListener.ts      # Global LB + RB + Start controller listener
 ├── scripts/
-│   └── generate-icon.js           # Procedural app icon generator
+│   ├── clean-release.js           # Prune old local installers in release/
+│   ├── generate-icon.js           # Procedural app icon generator
+│   └── release-bump.js            # Sync version in package.json & lockfile
 ├── src/
 │   ├── App.tsx                    # Shell, sidebar nav, lazy routes & updater
 │   ├── index.css                  # Carbon-dark design tokens & Cinema motion keyframes
@@ -160,7 +172,8 @@ flowchart LR
 │   │   ├── ActivityLog.tsx        # Filterable session event log
 │   │   ├── BootIntro.tsx          # GSAP + 60fps canvas 4-act boot intro
 │   │   ├── CommandPalette.tsx     # Ctrl+K quick navigation & action launcher
-│   │   ├── ConsoleMode.tsx        # PS5 Cinema Stage full-screen controller UI
+│   │   ├── ConsoleMode.tsx        # PS5 Cinema Stage coordinator
+│   │   ├── console/               # PerformanceTab, SystemTab, Drawer & Splash
 │   │   ├── Dashboard.tsx          # Telemetry overview, session engage & advisor
 │   │   ├── GameAutoDetect.tsx     # Games Hub, favorites & profile override editor
 │   │   ├── NetworkQos.tsx         # Router QoS companion & 50% bandwidth calculator
@@ -169,14 +182,21 @@ flowchart LR
 │   │   ├── SessionAnalytics.tsx   # Interactive timeline chart & preset compare
 │   │   ├── Sparkline.tsx          # Minimal SVG telemetry sparklines
 │   │   ├── StartupManager.tsx     # Windows Run key manager
-│   │   └── SystemTweaks.tsx       # Power, thermal, HUD, updates & theme settings
+│   │   ├── SystemTweaks.tsx       # Settings sub-tab coordinator
+│   │   └── settings/              # Modular Performance, Thermals, Display, HUD & System tabs
 │   ├── hooks/
 │   │   └── useGamepadNavigation.ts # Gamepad/keyboard polling, glyphs & haptics
 │   └── utils/
 │       ├── consoleSounds.ts       # Web Audio synthesized console UI soundscape
 │       └── extractDominantColor.ts # Dominant art color extraction for ambient glow
 └── tests/
-    └── core.test.js               # 27 unit tests (node --test)
+    ├── helpers/mockAdapter.js     # Shared SessionManager mock adapter
+    ├── processesAndTweaks.test.js # Processes, CLI parsers, display modes & logger
+    ├── scannersAndArtwork.test.js # Multi-launcher scanners, artwork & GameWatcher
+    ├── sessionManager.test.js     # Engage/restore, overrides, rules & benchmarks
+    ├── telemetryAndNetwork.test.js # GPU/CPU temp, FPS, battery, ping & QoS
+    ├── updaterCacheSync.test.js   # Updater SHA-256, cache cleaner & portable sync
+    └── ui/components.test.tsx     # Vitest + RTL tests (BootIntro & analytics)
 ```
 
 ### Built-In Safety Guarantees
@@ -223,7 +243,14 @@ npm run dev
 | `npm run build` | Compiles `dist-electron/` and builds the production renderer into `dist/` |
 | `npm run build:electron` | Type-checks and compiles Electron main/preload/services TypeScript |
 | `npm run build:renderer` | Bundles the React renderer with Vite |
-| `npm test` | Compiles Electron TypeScript and runs all 27 tests in `tests/core.test.js` |
+| `npm run check` | Runs lint, typecheck, backend tests, UI tests, and production build |
+| `npm run lint` | Runs ESLint 9 across `src/` and `electron/` |
+| `npm run typecheck` | Type-checks both `tsconfig.electron.json` and `tsconfig.json` |
+| `npm test` | Compiles Electron TypeScript and runs 32 backend tests in `tests/*.test.js` |
+| `npm run test:coverage` | Runs backend unit tests with line/branch/function coverage report |
+| `npm run test:ui` | Runs Vitest + Testing Library renderer component tests in `tests/ui/` |
+| `npm run clean:release` | Prunes old installers in `release/` (keeps latest 2; supports `--dry-run`) |
+| `npm run bump -- <x.y.z>` | Syncs version across `package.json` and `package-lock.json` |
 | `npm start` | Runs a production build and launches Electron locally |
 | `npm run package:win` | Builds the Windows NSIS installer into `release/` |
 

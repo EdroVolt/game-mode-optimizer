@@ -365,7 +365,7 @@ function scanGogGames(found: DiscoveredGame[]): void {
     for (const entry of entries) {
       if (!entry.isDirectory()) continue;
       const dir = path.join(root, entry.name);
-      let infoFiles: string[] = [];
+      let infoFiles: string[];
       try {
         infoFiles = fs.readdirSync(dir).filter((f) => /^goggame-\d+\.info$/i.test(f));
       } catch {

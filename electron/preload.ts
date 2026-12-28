@@ -45,9 +45,13 @@ const api: GameModeApi = {
   resolveGameArtwork: (title: string, appId?: string | null) =>
     ipcRenderer.invoke('gm:resolveGameArt', title, appId),
   checkForUpdates: () => ipcRenderer.invoke('gm:checkForUpdates'),
-  downloadAndInstallUpdate: (downloadUrl: string, assetName: string) =>
-    ipcRenderer.invoke('gm:installUpdate', downloadUrl, assetName),
+  downloadAndInstallUpdate: (
+    downloadUrl: string,
+    assetName: string,
+    checksumUrl?: string | null
+  ) => ipcRenderer.invoke('gm:installUpdate', downloadUrl, assetName, checksumUrl),
   openExternalUrl: (url: string) => ipcRenderer.invoke('gm:openExternalUrl', url),
+  openLogsFolder: () => ipcRenderer.invoke('gm:openLogsFolder'),
   startBenchmark: (durationSec?: number, label?: string) =>
     ipcRenderer.invoke('gm:startBenchmark', durationSec, label),
   stopBenchmark: () => ipcRenderer.invoke('gm:stopBenchmark'),

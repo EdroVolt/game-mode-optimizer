@@ -1,17 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Activity,
   BatteryCharging,
   BatteryWarning,
-  CheckCircle2,
-  Cpu,
   EyeOff,
-  Flame,
   Gamepad2,
   Gauge,
   ImagePlus,
   Layers,
-  MemoryStick,
   Monitor,
   Play,
   Power,
@@ -19,7 +14,6 @@ import {
   Shield,
   SlidersHorizontal,
   Star,
-  Thermometer,
   Trash2,
   Volume2,
   VolumeX,
@@ -43,7 +37,6 @@ import type {
 import {
   triggerRumble,
   useGamepadNavigation,
-  type ControllerGlyphs,
   type NavAction
 } from '../hooks/useGamepadNavigation';
 import {
@@ -58,6 +51,22 @@ import {
   fallbackAccentForTitle
 } from '../utils/extractDominantColor';
 import { BootIntro } from './BootIntro';
+import { ControlCenterDrawer } from './console/ControlCenterDrawer';
+import { LaunchSplash } from './console/LaunchSplash';
+import { PerformanceTab } from './console/PerformanceTab';
+import { SystemTab } from './console/SystemTab';
+import {
+  type ConsoleTab,
+  formatLastPlayed,
+  formatPlaytime,
+  getGlyphsLabels,
+  type LibraryEntry,
+  type LibraryFilter,
+  PRESET_LABELS,
+  PRESET_ORDER,
+  rgbStr,
+  TABS
+} from './console/types';
 
 interface ConsoleModeProps {
   appState: AppState;
@@ -72,54 +81,6 @@ interface ConsoleModeProps {
   onUpdateSettings: (partial: Partial<AppSettings>) => Promise<void>;
   onSetRefreshRate: (hz: number) => Promise<void>;
 }
-
-type ConsoleTab = 'library' | 'performance' | 'system';
-
-interface LibraryEntry {
-  title: string;
-  exeName: string;
-  launcher: 'Steam' | 'Epic' | 'Riot' | 'EA' | 'Ubisoft' | 'Xbox' | 'GOG' | 'Custom';
-  launchUri: string | null;
-  exePath: string | null;
-  appId: string | null;
-}
-
-const PRESET_ORDER: GameProfilePreset[] = ['default', 'competitive', 'thermal_cool'];
-const PRESET_LABELS: Record<GameProfilePreset, string> = {
-  default: 'Global default',
-  competitive: 'Competitive FPS',
-  thermal_cool: 'Cool & quiet'
-};
-const TABS: ConsoleTab[] = ['library', 'performance', 'system'];
-
-function getGlyphsLabels(glyphs: ControllerGlyphs) {
-  return glyphs === 'playstation'
-    ? { confirm: '✕', back: '○', actionX: '□', actionY: '△', prevTab: 'L1', nextTab: 'R1', menu: 'Options' }
-    : { confirm: 'A', back: 'B', actionX: 'X', actionY: 'Y', prevTab: 'LB', nextTab: 'RB', menu: 'Menu' };
-}
-
-function rgbStr(rgb: [number, number, number]): string {
-  return `${rgb[0]}, ${rgb[1]}, ${rgb[2]}`;
-}
-
-function formatPlaytime(sec: number): string {
-  if (sec < 60) return '<1m';
-  const mins = Math.floor(sec / 60);
-  if (mins < 60) return `${mins}m`;
-  const hrs = Math.floor(mins / 60);
-  const rem = mins % 60;
-  return rem > 0 ? `${hrs}h ${rem}m` : `${hrs}h`;
-}
-
-function formatLastPlayed(iso: string): string {
-  const diffDays = Math.floor((Date.now() - new Date(iso).getTime()) / 86_400_000);
-  if (diffDays <= 0) return 'Today';
-  if (diffDays === 1) return 'Yesterday';
-  if (diffDays < 30) return `${diffDays}d ago`;
-  return new Date(iso).toLocaleDateString();
-}
-
-type LibraryFilter = 'all' | 'favorites' | 'recent';
 
 export const ConsoleMode: React.FC<ConsoleModeProps> = ({
   appState,
@@ -1665,403 +1626,51 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
         )}
 
         {activeTab === 'performance' && (
-          <div className="cinema-view-enter space-y-6 pt-6 max-w-6xl w-full mx-auto">
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-              <div
-                className="cinema-stagger-up rounded-2xl bg-white/[0.05] border border-white/[0.1] backdrop-blur-xl p-5 space-y-3"
-                style={{ animationDelay: '0ms' }}
-              >
-                <div className="flex items-center justify-between text-xs text-zinc-300">
-                  <span className="inline-flex items-center gap-2"><Cpu className="h-3.5 w-3.5" /> CPU</span>
-                  <span className="font-mono text-[10px] text-zinc-400">
-                    {telemetry?.cpuTempC != null ? `${Math.round(telemetry.cpuTempC)}°C` : 'Load'}
-                  </span>
-                </div>
-                <div className="font-display text-3xl font-bold tabular-nums text-white">
-                  {telemetry ? `${telemetry.cpuUsagePercent.toFixed(1)}%` : '—'}
-                </div>
-                <div className="h-1.5 w-full rounded-full bg-white/[0.08] overflow-hidden">
-                  <div
-                    className="relative overflow-hidden h-full rounded-full transition-all duration-500"
-                    style={{
-                      width: `${Math.min(100, telemetry?.cpuUsagePercent ?? 0)}%`,
-                      backgroundColor: `rgb(${accentCss})`
-                    }}
-                  >
-                    <span className="cinema-beam absolute inset-y-0 left-0 w-1/3 bg-gradient-to-r from-transparent via-white/45 to-transparent" />
-                  </div>
-                </div>
-              </div>
-
-              <div
-                className="cinema-stagger-up rounded-2xl bg-white/[0.05] border border-white/[0.1] backdrop-blur-xl p-5 space-y-3"
-                style={{ animationDelay: '55ms' }}
-              >
-                <div className="flex items-center justify-between text-xs text-zinc-300">
-                  <span className="inline-flex items-center gap-2"><MemoryStick className="h-3.5 w-3.5" /> Memory</span>
-                  <span className="font-mono text-[10px] text-zinc-400">RAM</span>
-                </div>
-                <div className="font-display text-3xl font-bold tabular-nums text-white">
-                  {telemetry ? `${telemetry.ramPercent.toFixed(0)}%` : '—'}
-                </div>
-                <div className="h-1.5 w-full rounded-full bg-white/[0.08] overflow-hidden">
-                  <div
-                    className="relative overflow-hidden h-full rounded-full transition-all duration-500"
-                    style={{
-                      width: `${Math.min(100, telemetry?.ramPercent ?? 0)}%`,
-                      backgroundColor: `rgb(${accentCss})`
-                    }}
-                  >
-                    <span className="cinema-beam absolute inset-y-0 left-0 w-1/3 bg-gradient-to-r from-transparent via-white/45 to-transparent" />
-                  </div>
-                </div>
-              </div>
-
-              <div
-                className="cinema-stagger-up rounded-2xl bg-white/[0.05] border border-white/[0.1] backdrop-blur-xl p-5 space-y-3"
-                style={{ animationDelay: '110ms' }}
-              >
-                <div className="flex items-center justify-between text-xs text-zinc-300">
-                  <span className="inline-flex items-center gap-2"><Thermometer className="h-3.5 w-3.5" /> GPU</span>
-                  <span className="font-mono text-[10px] text-zinc-400">
-                    {gpu?.available && gpu.powerDrawW != null ? `${Math.round(gpu.powerDrawW)} W` : 'Temp'}
-                  </span>
-                </div>
-                <div className="font-display text-3xl font-bold tabular-nums flex items-baseline gap-2 text-white">
-                  <span>{gpu?.available && gpu.usagePercent != null ? `${gpu.usagePercent.toFixed(0)}%` : 'N/A'}</span>
-                  {gpu?.available && gpu.tempC != null && (
-                    <span className={`text-lg ${gpu.thermalThrottling ? 'text-red-400' : 'text-zinc-300'}`}>
-                      {Math.round(gpu.tempC)}°C
-                    </span>
-                  )}
-                </div>
-                <div className="h-1.5 w-full rounded-full bg-white/[0.08] overflow-hidden">
-                  <div
-                    className="relative overflow-hidden h-full rounded-full transition-all duration-500"
-                    style={{
-                      width: `${Math.min(100, gpu?.usagePercent ?? 0)}%`,
-                      backgroundColor: gpu?.thermalThrottling ? '#ef4444' : `rgb(${accentCss})`
-                    }}
-                  >
-                    <span className="cinema-beam absolute inset-y-0 left-0 w-1/3 bg-gradient-to-r from-transparent via-white/45 to-transparent" />
-                  </div>
-                </div>
-                {gpu?.thermalThrottling && (
-                  <div className="inline-flex items-center gap-1 text-[11px] text-red-400">
-                    <Flame className="h-3 w-3" /> Thermal throttle
-                  </div>
-                )}
-              </div>
-
-              <div
-                className="cinema-stagger-up rounded-2xl bg-white/[0.05] border border-white/[0.1] backdrop-blur-xl p-5 space-y-3"
-                style={{ animationDelay: '165ms' }}
-              >
-                <div className="flex items-center justify-between text-xs text-zinc-300">
-                  <span className="inline-flex items-center gap-2"><Activity className="h-3.5 w-3.5" /> Network</span>
-                  <span className="font-mono text-[10px] text-zinc-400">
-                    {net?.jitterMs != null ? `±${net.jitterMs}ms` : 'Ping'}
-                  </span>
-                </div>
-                <div className="font-display text-3xl font-bold tabular-nums text-white">
-                  {net?.pingMs != null ? `${net.pingMs} ms` : '—'}
-                </div>
-                <div className="text-[11px] font-mono text-zinc-400">
-                  {appState.settings.enableWindowsDscpQos ? 'DSCP 46 Priority Ready' : 'Standard Priority'}
-                </div>
-              </div>
-            </div>
-
-            {burstResult && (
-              <div className="cinema-pop rounded-2xl bg-white/[0.05] border border-white/[0.12] backdrop-blur-xl px-5 py-3.5 flex flex-wrap items-center justify-between text-xs font-mono">
-                <span className="font-semibold text-white">{burstResult.host} · {burstResult.grade}</span>
-                <span className="text-zinc-300">
-                  min {burstResult.minMs ?? '—'} · avg {burstResult.avgMs ?? '—'} · p99 {burstResult.p99Ms ?? '—'} · loss {burstResult.packetLossPercent}%
-                </span>
-              </div>
-            )}
-
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              {perfActions.map((act, idx) => {
-                const Icon = act.icon;
-                const focused = idx === selectedPerfIdx;
-                return (
-                  <div
-                    key={act.id}
-                    className="cinema-stagger-up"
-                    style={{ animationDelay: `${140 + idx * 45}ms` }}
-                  >
-                    <button
-                      onClick={() => {
-                        setSelectedPerfIdx(idx);
-                        void act.run();
-                      }}
-                      className={`w-full rounded-2xl p-6 text-left transition-all duration-200 ease-[cubic-bezier(0.34,1.56,0.64,1)] cursor-pointer backdrop-blur-xl ${
-                        focused
-                          ? 'bg-white/[0.14] ring-2 ring-white scale-[1.04] -translate-y-1'
-                          : 'bg-white/[0.045] border border-white/[0.09] hover:bg-white/[0.09] hover:-translate-y-0.5'
-                      }`}
-                      style={
-                        focused
-                          ? { boxShadow: `0 18px 40px rgba(0,0,0,0.55), 0 0 28px rgba(${accentCss}, 0.34)` }
-                          : undefined
-                      }
-                    >
-                      <div className="flex items-center justify-between">
-                        <div className="h-10 w-10 rounded-xl bg-white/[0.08] border border-white/[0.1] flex items-center justify-center">
-                          <Icon className="h-5 w-5 text-white" />
-                        </div>
-                        <span
-                          key={act.badge}
-                          className="cinema-pop rounded-full bg-white/[0.08] border border-white/[0.12] px-2.5 py-0.5 text-[10px] font-mono uppercase tracking-wider text-zinc-200"
-                        >
-                          {act.badge}
-                        </span>
-                      </div>
-                      <div className="mt-5 text-base font-semibold text-white">{act.label}</div>
-                      <div className="mt-0.5 text-xs text-zinc-300">{act.sub}</div>
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
+          <PerformanceTab
+            telemetry={telemetry}
+            accentCss={accentCss}
+            dscpEnabled={appState.settings.enableWindowsDscpQos}
+            burstResult={burstResult}
+            perfActions={perfActions}
+            selectedPerfIdx={selectedPerfIdx}
+            onSelectPerf={setSelectedPerfIdx}
+          />
         )}
 
         {activeTab === 'system' && (
-          <div className="cinema-view-enter grid grid-cols-1 md:grid-cols-2 gap-4 pt-6 max-w-5xl w-full mx-auto">
-            {systemCards.map((card, idx) => {
-              const focused = idx === selectedSysIdx;
-              return (
-                <div
-                  key={card.label}
-                  className="cinema-stagger-up"
-                  style={{ animationDelay: `${idx * 35}ms` }}
-                >
-                  <button
-                    onClick={() => {
-                      setSelectedSysIdx(idx);
-                      void card.run();
-                    }}
-                    className={`w-full rounded-2xl px-6 py-5 flex items-center justify-between text-left transition-all duration-200 ease-[cubic-bezier(0.34,1.56,0.64,1)] cursor-pointer backdrop-blur-xl ${
-                      focused
-                        ? 'bg-white/[0.14] ring-2 ring-white scale-[1.03] -translate-y-0.5'
-                        : 'bg-white/[0.045] border border-white/[0.09] hover:bg-white/[0.09]'
-                    }`}
-                    style={
-                      focused
-                        ? { boxShadow: `0 14px 34px rgba(0,0,0,0.48), 0 0 24px rgba(${accentCss}, 0.3)` }
-                        : undefined
-                    }
-                  >
-                    <span className="text-sm font-medium text-white">{card.label}</span>
-                    <span
-                      key={card.value}
-                      className={`cinema-pop rounded-full px-3 py-1 text-[11px] font-mono capitalize border ${
-                        card.active
-                          ? 'bg-emerald-500/15 border-emerald-400/35 text-emerald-200'
-                          : 'bg-white/[0.06] border-white/[0.1] text-zinc-300'
-                      }`}
-                    >
-                      {card.value}
-                    </span>
-                  </button>
-                </div>
-              );
-            })}
-          </div>
+          <SystemTab
+            systemCards={systemCards}
+            selectedSysIdx={selectedSysIdx}
+            accentCss={accentCss}
+            onSelectSys={setSelectedSysIdx}
+          />
         )}
 
-        {/* Translucent Control Center Slide-Over Drawer */}
         {drawerOpen && (
-          <div
-            className="cinema-backdrop-fade fixed inset-0 z-40 flex justify-end bg-black/55 backdrop-blur-sm"
-            onClick={() => {
+          <ControlCenterDrawer
+            telemetry={telemetry}
+            drawerActions={drawerActions}
+            drawerIdx={drawerIdx}
+            backLabel={g.back}
+            controllerConnected={controller.connected}
+            controllerGlyphs={controller.glyphs}
+            isAdmin={appState.isAdmin}
+            onSelectIdx={setDrawerIdx}
+            onClose={() => {
               playBackTick(soundEnabled);
               setDrawerOpen(false);
             }}
-          >
-            <div
-              role="dialog"
-              aria-modal="true"
-              aria-label="Control Center"
-              className="cinema-drawer-enter w-[360px] h-full bg-[#0a0a0e]/84 backdrop-blur-2xl border-l border-white/12 p-6 flex flex-col justify-between shadow-2xl"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div className="space-y-5 overflow-y-auto no-scrollbar">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <h2 className="text-base font-semibold text-white">Control Center</h2>
-                    <p className="text-[11px] text-zinc-400">Instant tuning without leaving Console Mode</p>
-                  </div>
-                  <button
-                    onClick={() => {
-                      playBackTick(soundEnabled);
-                      setDrawerOpen(false);
-                    }}
-                    className="rounded-full bg-white/[0.08] hover:bg-white/[0.16] active:scale-95 px-3 py-1 text-[11px] font-mono text-zinc-200 cursor-pointer transition"
-                  >
-                    {g.back} Close
-                  </button>
-                </div>
-
-                {/* Live Telemetry Mini-Strip */}
-                <div className="grid grid-cols-4 gap-2 rounded-xl bg-white/[0.045] border border-white/[0.09] p-3 text-center font-mono tabular-nums">
-                  <div>
-                    <div className="text-[9px] text-zinc-400 uppercase">CPU</div>
-                    <div className="text-xs font-semibold text-white mt-0.5">
-                      {telemetry ? `${telemetry.cpuUsagePercent.toFixed(0)}%` : '—'}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-[9px] text-zinc-400 uppercase">GPU</div>
-                    <div className="text-xs font-semibold text-white mt-0.5">
-                      {gpu?.available && gpu.tempC != null ? `${Math.round(gpu.tempC)}°C` : '—'}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-[9px] text-zinc-400 uppercase">RAM</div>
-                    <div className="text-xs font-semibold text-white mt-0.5">
-                      {telemetry ? `${telemetry.ramPercent.toFixed(0)}%` : '—'}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-[9px] text-zinc-400 uppercase">Ping</div>
-                    <div className="text-xs font-semibold text-white mt-0.5">
-                      {net?.pingMs != null ? `${net.pingMs}ms` : '—'}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="space-y-1.5">
-                  {drawerActions.map((act, idx) => {
-                    const active = idx === drawerIdx;
-                    return (
-                      <div
-                        key={act.label}
-                        className="cinema-drawer-item"
-                        style={{ animationDelay: `${idx * 28}ms` }}
-                      >
-                        <button
-                          onClick={() => {
-                            setDrawerIdx(idx);
-                            void act.run();
-                          }}
-                          className={`w-full rounded-xl px-4 py-3 flex items-center justify-between text-left text-sm font-medium transition-all duration-150 ease-[cubic-bezier(0.34,1.56,0.64,1)] cursor-pointer ${
-                            active
-                              ? 'bg-white text-zinc-950 scale-[1.02]'
-                              : 'text-zinc-200 hover:bg-white/[0.07]'
-                          }`}
-                        >
-                          <span className="truncate pr-2">{act.label}</span>
-                          {act.badge && (
-                            <span
-                              key={act.badge}
-                              className={`cinema-pop shrink-0 rounded-full px-2 py-0.5 text-[10px] font-mono ${
-                                active ? 'bg-zinc-950/15 text-zinc-900' : 'bg-white/[0.08] text-zinc-300'
-                              }`}
-                            >
-                              {act.badge}
-                            </span>
-                          )}
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="pt-4 border-t border-white/[0.08] flex items-center justify-between text-[11px] text-zinc-400">
-                <span>
-                  {controller.connected
-                    ? controller.glyphs === 'playstation'
-                      ? 'DualSense / PlayStation'
-                      : 'Gamepad connected'
-                    : 'Keyboard & gamepad ready'}
-                </span>
-                <span className="font-mono">{appState.isAdmin ? 'ADMIN' : 'STD'}</span>
-              </div>
-            </div>
-          </div>
+          />
         )}
 
-        {/* Cinematic Game Launch Splash */}
         {launchingGame && (
-          <div className="fixed inset-0 z-50 cinema-splash-enter flex items-center justify-center bg-[#09090b]">
-            {focusedHeroUrl && (
-              <img
-                src={focusedHeroUrl}
-                alt=""
-                className="absolute inset-0 h-full w-full object-cover opacity-45 scale-105 cinema-ken-burns"
-              />
-            )}
-            <div
-              className="absolute inset-0"
-              style={{
-                background: `radial-gradient(circle at center, rgba(${accentCss}, 0.25) 0%, rgba(9,9,11,0.92) 68%)`
-              }}
-            />
-
-            <div className="relative z-10 max-w-md w-full px-8 text-center space-y-6">
-              <div className="relative flex justify-center items-center h-24">
-                <div
-                  className="cinema-ripple pointer-events-none absolute h-20 w-20 rounded-full border"
-                  style={{ borderColor: `rgba(${accentCss}, 0.7)` }}
-                />
-                <div
-                  className="cinema-ripple pointer-events-none absolute h-20 w-20 rounded-full border"
-                  style={{ borderColor: `rgba(${accentCss}, 0.45)`, animationDelay: '0.8s' }}
-                />
-                <div
-                  className="relative h-20 w-20 rounded-full flex items-center justify-center border-2 bg-[#09090b]/50 backdrop-blur-md"
-                  style={{
-                    borderColor: `rgb(${accentCss})`,
-                    boxShadow: `0 0 42px rgba(${accentCss}, 0.55)`
-                  }}
-                >
-                  <Play className="h-8 w-8 fill-white text-white ml-1" />
-                </div>
-              </div>
-
-              <div>
-                <div className="text-[11px] font-mono uppercase tracking-[0.2em] text-zinc-300">
-                  Optimizing &amp; Launching
-                </div>
-                <h2 className="font-display mt-1.5 text-3xl font-bold text-white tracking-tight">
-                  {launchingGame.title}
-                </h2>
-                <div className="relative mt-4 h-1 w-48 mx-auto rounded-full bg-white/10 overflow-hidden">
-                  <div
-                    className="cinema-beam absolute inset-y-0 left-0 w-2/5 rounded-full"
-                    style={{
-                      background: `linear-gradient(90deg, transparent, rgb(${accentCss}), transparent)`
-                    }}
-                  />
-                </div>
-              </div>
-
-              <div className="rounded-2xl bg-black/50 border border-white/12 backdrop-blur-xl p-4 text-left space-y-2.5 text-xs">
-                {launchChecklist.map((label, idx) => {
-                  const done = launchStep >= idx;
-                  return (
-                    <div
-                      key={label}
-                      className={`flex items-center gap-2.5 transition-all duration-300 ${
-                        done ? 'text-white opacity-100' : 'text-zinc-500 opacity-50'
-                      }`}
-                    >
-                      <CheckCircle2
-                        key={`${label}-${done ? 'on' : 'off'}`}
-                        className={`h-4 w-4 shrink-0 ${done ? 'cinema-pop' : ''}`}
-                        style={{ color: done ? `rgb(${accentCss})` : undefined }}
-                      />
-                      <span>{label}</span>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          </div>
+          <LaunchSplash
+            game={launchingGame}
+            heroUrl={focusedHeroUrl}
+            accentCss={accentCss}
+            checklist={launchChecklist}
+            launchStep={launchStep}
+          />
         )}
       </main>
 

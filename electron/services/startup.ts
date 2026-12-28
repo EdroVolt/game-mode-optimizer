@@ -41,30 +41,34 @@ function saveBackups(dataDir: string, list: DisabledBackup[]): void {
   }
 }
 
+export function parseRegRunKeyOutput(stdout: string, scope: 'HKCU' | 'HKLM'): StartupItem[] {
+  const items: StartupItem[] = [];
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('HKEY_')) continue;
+    const match = line.match(/^(.+?)\s+(REG_SZ|REG_EXPAND_SZ)\s+(.+)$/i);
+    if (!match) continue;
+    const name = match[1].trim();
+    const command = match[3].trim();
+    if (!name) continue;
+    items.push({
+      id: `${scope}:${name}`,
+      name,
+      command,
+      scope,
+      enabled: true
+    });
+  }
+  return items;
+}
+
 async function queryRunKey(key: string, scope: 'HKCU' | 'HKLM'): Promise<StartupItem[]> {
   try {
     const { stdout } = await execFileAsync('reg', ['query', key], {
       windowsHide: true,
       timeout: 5000
     });
-    const items: StartupItem[] = [];
-    for (const rawLine of stdout.split(/\r?\n/)) {
-      const line = rawLine.trim();
-      if (!line || line.startsWith('HKEY_')) continue;
-      const match = line.match(/^(.+?)\s+(REG_SZ|REG_EXPAND_SZ)\s+(.+)$/i);
-      if (!match) continue;
-      const name = match[1].trim();
-      const command = match[3].trim();
-      if (!name) continue;
-      items.push({
-        id: `${scope}:${name}`,
-        name,
-        command,
-        scope,
-        enabled: true
-      });
-    }
-    return items;
+    return parseRegRunKeyOutput(stdout, scope);
   } catch {
     return [];
   }

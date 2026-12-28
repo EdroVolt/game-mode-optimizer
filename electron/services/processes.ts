@@ -252,7 +252,7 @@ Write-Output $count
 `.trim();
 
   const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
-  let trimmedCount = 0;
+  let trimmedCount: number;
 
   try {
     const { stdout } = await execFileAsync(

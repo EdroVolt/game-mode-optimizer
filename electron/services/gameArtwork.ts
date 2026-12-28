@@ -243,7 +243,7 @@ function urlExists(url: string, timeoutMs = 3000): Promise<boolean> {
 async function searchSteamAppId(title: string): Promise<number | null> {
   const clean = cleanGameTitleForSearch(title);
   const queries = [clean];
-  const prefixMatch = /^([^:-]+)[:\-]\s*/.exec(clean);
+  const prefixMatch = /^([^:-]+)[-:]\s*/.exec(clean);
   if (prefixMatch && prefixMatch[1].trim().length >= 3) {
     queries.push(prefixMatch[1].trim());
   }

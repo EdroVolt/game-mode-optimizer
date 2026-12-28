@@ -41,7 +41,7 @@ interface SessionTimelineChartProps {
 }
 
 export const SessionTimelineChart: React.FC<SessionTimelineChartProps> = ({ session, onClose }) => {
-  const points = session.timeline ?? [];
+  const points = useMemo(() => session.timeline ?? [], [session.timeline]);
   const availableKeys = useMemo<SeriesKey[]>(() => {
     return SERIES_DEFS.filter((def) =>
       points.some((p) => {

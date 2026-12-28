@@ -9,6 +9,7 @@ import {
   Notification,
   powerMonitor,
   screen,
+  session,
   shell,
   Tray
 } from 'electron';
@@ -33,6 +34,7 @@ import { downloadOfficialPresentMon, FpsMonitor } from './services/fpsMonitor';
 import { resolveGameArtworkByTitle } from './services/gameArtwork';
 import { resolveSteamArtworkDataUrls, scanInstalledGames } from './services/gameScanner';
 import { GameWatcher } from './services/gameWatcher';
+import { RotatingFileLogger } from './services/logger';
 import { getRouterNetworkInfo, isPrivateLanIp, runQuickSpeedTest } from './services/networkQos';
 import {
   readPortableBundleFromFolder,
@@ -121,6 +123,36 @@ let telemetryService: TelemetryService;
 let fpsMonitor: FpsMonitor;
 let gameWatcher: GameWatcher;
 let xinputListener: XInputChordListener;
+let fileLogger: RotatingFileLogger;
+
+function hardenWindowNavigation(win: BrowserWindow): void {
+  const devUrl = process.env.VITE_DEV_SERVER_URL;
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.on('will-navigate', (event, targetUrl) => {
+    const allowedDev = devUrl && targetUrl.startsWith(devUrl);
+    const allowedProd = targetUrl.startsWith('file://');
+    if (!allowedDev && !allowedProd) {
+      event.preventDefault();
+      fileLogger?.warn(`Blocked unexpected navigation to: ${targetUrl}`);
+    }
+  });
+}
+
+function configureContentSecurityPolicy(): void {
+  const devUrl = process.env.VITE_DEV_SERVER_URL;
+  const csp = devUrl
+    ? "default-src 'self' 'unsafe-inline' 'unsafe-eval' http://localhost:5173 ws://localhost:5173; img-src 'self' data: blob: https: http://localhost:5173; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; connect-src 'self' http://localhost:5173 ws://localhost:5173 https:;"
+    : "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; connect-src 'self' https:;";
+
+  session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
+    callback({
+      responseHeaders: {
+        ...details.responseHeaders,
+        'Content-Security-Policy': [csp]
+      }
+    });
+  });
+}
 
 function sendNotification(title: string, body: string): void {
   if (Notification.isSupported()) {
@@ -313,9 +345,11 @@ function createOverlayWindow(): void {
       contextIsolation: true,
       nodeIntegration: false,
       backgroundThrottling: false,
-      sandbox: false
+      sandbox: true
     }
   });
+
+  hardenWindowNavigation(overlayWindow);
 
   overlayWindow.setAlwaysOnTop(true, 'screen-saver');
   overlayWindow.setIgnoreMouseEvents(true);
@@ -615,9 +649,11 @@ function createWindow(): void {
       contextIsolation: true,
       nodeIntegration: false,
       backgroundThrottling: true,
-      sandbox: false
+      sandbox: true
     }
   });
+
+  hardenWindowNavigation(mainWindow);
 
   const devUrl = process.env.VITE_DEV_SERVER_URL;
   if (devUrl) {
@@ -1019,11 +1055,20 @@ function registerIpcHandlers(): void {
     resolveGameArtworkByTitle(userDataDir, title, appId)
   );
   ipcMain.handle('gm:checkForUpdates', () => checkForGithubUpdate(app.getVersion()));
-  ipcMain.handle('gm:installUpdate', async (_event, downloadUrl: string, assetName: string) => {
-    const res = await downloadAndLaunchInstaller(downloadUrl, assetName);
-    sessionManager.addLog(res.ok ? 'success' : 'warn', 'session', res.message);
-    broadcastState(sessionManager.getState());
-    return res;
+  ipcMain.handle(
+    'gm:installUpdate',
+    async (_event, downloadUrl: string, assetName: string, checksumUrl?: string | null) => {
+      const res = await downloadAndLaunchInstaller(downloadUrl, assetName, checksumUrl);
+      sessionManager.addLog(res.ok ? 'success' : 'warn', 'session', res.message);
+      fileLogger?.write(res.ok ? 'INFO' : 'WARN', `Updater: ${res.message}`);
+      broadcastState(sessionManager.getState());
+      return res;
+    }
+  );
+  ipcMain.handle('gm:openLogsFolder', async () => {
+    const dir = fileLogger.getLogsDir();
+    await shell.openPath(dir);
+    return { ok: true, path: dir };
   });
   ipcMain.handle('gm:openExternalUrl', async (_event, url: string) => {
     if (typeof url === 'string' && url.startsWith(ALLOWED_RELEASE_PREFIX)) {
@@ -1087,6 +1132,16 @@ if (!gotSingleInstanceLock) {
       app.setAppUserModelId('com.gamemode.optimizer');
     }
 
+    fileLogger = new RotatingFileLogger(app.getPath('userData'));
+    fileLogger.info(`GameMode Optimizer v${app.getVersion()} starting.`);
+    process.on('uncaughtException', (err) => {
+      fileLogger.error('Uncaught exception in main process', err);
+    });
+    process.on('unhandledRejection', (reason) => {
+      fileLogger.error('Unhandled promise rejection in main process', reason);
+    });
+    configureContentSecurityPolicy();
+
     fpsMonitor = new FpsMonitor(app.getPath('userData'));
     telemetryService = new TelemetryService(
       (snap) => handleTelemetry(snap),
@@ -1099,7 +1154,8 @@ if (!gotSingleInstanceLock) {
       onNotify: sendNotification,
       getDisplayRefreshHz: getPrimaryRefreshHz,
       isPresentMonAvailable: () => fpsMonitor.isAvailable(),
-      onAutoShowOverlay: () => createOverlayWindow()
+      onAutoShowOverlay: () => createOverlayWindow(),
+      appVersion: app.getVersion()
     });
 
     latestState = await sessionManager.init();

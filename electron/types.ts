@@ -135,6 +135,7 @@ export interface UpdateCheckResult {
   releaseUrl: string | null;
   downloadUrl: string | null;
   assetName: string | null;
+  checksumUrl?: string | null;
   releaseNotes: string | null;
   checkedAt: string;
   error?: string;
@@ -433,6 +434,7 @@ export interface ActivityLogEntry {
 }
 
 export interface AppState {
+  appVersion?: string;
   isAdmin: boolean;
   onBattery: boolean;
   timerResolutionActiveMs: TimerResolutionMs;
@@ -538,9 +540,11 @@ export interface GameModeApi {
   checkForUpdates: () => Promise<UpdateCheckResult>;
   downloadAndInstallUpdate: (
     downloadUrl: string,
-    assetName: string
+    assetName: string,
+    checksumUrl?: string | null
   ) => Promise<{ ok: boolean; message: string; path?: string }>;
   openExternalUrl: (url: string) => Promise<{ ok: boolean; message?: string }>;
+  openLogsFolder: () => Promise<{ ok: boolean; path?: string }>;
   // v8.0
   startBenchmark: (durationSec?: number, label?: string) => Promise<BenchmarkState>;
   stopBenchmark: () => Promise<SessionSummary | null>;

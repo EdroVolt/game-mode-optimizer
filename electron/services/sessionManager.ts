@@ -418,6 +418,7 @@ export class SessionManager {
   private readonly getDisplayRefreshHz: () => number | null;
   private readonly isPresentMonAvailableFn: () => boolean;
   private readonly onAutoShowOverlay?: () => void;
+  private readonly appVersion: string;
 
   private isAdmin = false;
   private onBattery = false;
@@ -477,6 +478,7 @@ export class SessionManager {
       getDisplayRefreshHz?: () => number | null;
       isPresentMonAvailable?: () => boolean;
       onAutoShowOverlay?: () => void;
+      appVersion?: string;
     }
   ) {
     fs.mkdirSync(dataDir, { recursive: true });
@@ -490,6 +492,7 @@ export class SessionManager {
     this.getDisplayRefreshHz = options?.getDisplayRefreshHz || (() => null);
     this.isPresentMonAvailableFn = options?.isPresentMonAvailable || (() => false);
     this.onAutoShowOverlay = options?.onAutoShowOverlay;
+    this.appVersion = options?.appVersion || '8.0.0';
   }
 
   public async init(): Promise<AppState> {
@@ -522,6 +525,7 @@ export class SessionManager {
 
   public getState(): AppState {
     return {
+      appVersion: this.appVersion,
       isAdmin: this.isAdmin,
       onBattery: this.onBattery,
       timerResolutionActiveMs: this.timerResolutionActiveMs,
