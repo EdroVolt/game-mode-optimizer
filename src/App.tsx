@@ -414,7 +414,7 @@ export default function App() {
             {appState && (
               <div className="pt-1.5 mt-1.5 border-t border-[var(--border-hairline)] flex items-center justify-between text-[10px] text-[var(--text-muted)]">
                 <span>{appState.onBattery ? 'On battery' : 'AC power'}</span>
-                <span>{appState.timerResolutionActiveMs > 0 ? `${appState.timerResolutionActiveMs}ms lock` : 'v6.1'}</span>
+                <span>{appState.timerResolutionActiveMs > 0 ? `${appState.timerResolutionActiveMs}ms lock` : 'v6.2'}</span>
               </div>
             )}
           </div>

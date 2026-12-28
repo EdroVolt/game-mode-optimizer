@@ -158,38 +158,84 @@ export function playBootChime(enabled: boolean): void {
     if (!ctx) return;
     const now = ctx.currentTime;
 
-    // Warm low pad (D3)
-    const pad = ctx.createOscillator();
-    const padGain = ctx.createGain();
-    pad.type = 'sine';
-    pad.frequency.setValueAtTime(146.83, now);
-    padGain.gain.setValueAtTime(0.0001, now);
-    padGain.gain.linearRampToValueAtTime(0.055, now + 0.12);
-    padGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.92);
-    pad.connect(padGain);
-    padGain.connect(ctx.destination);
-    pad.start(now);
-    pad.stop(now + 0.95);
+    // Act 1 (0.00s): subtle filtered air riser (bandpass white noise 180Hz -> 900Hz)
+    const bufferSize = Math.floor(ctx.sampleRate * 0.78);
+    const noiseBuffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+    const data = noiseBuffer.getChannelData(0);
+    for (let i = 0; i < bufferSize; i++) {
+      data[i] = Math.random() * 2 - 1;
+    }
+    const noise = ctx.createBufferSource();
+    noise.buffer = noiseBuffer;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.Q.setValueAtTime(2.6, now);
+    filter.frequency.setValueAtTime(180, now);
+    filter.frequency.exponentialRampToValueAtTime(900, now + 0.72);
+    const noiseGain = ctx.createGain();
+    noiseGain.gain.setValueAtTime(0.0001, now);
+    noiseGain.gain.linearRampToValueAtTime(0.02, now + 0.55);
+    noiseGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.78);
+    noise.connect(filter);
+    filter.connect(noiseGain);
+    noiseGain.connect(ctx.destination);
+    noise.start(now);
+    noise.stop(now + 0.8);
 
-    // Ascending crystalline chord (D4 -> A4 -> D5)
-    const notes: [number, number, number][] = [
-      [293.66, 0.08, 0.045],
-      [440.0, 0.19, 0.04],
-      [587.33, 0.31, 0.05]
+    // Act 2 (0.30s): warm sub-bass swell (D2 + D3)
+    const subNotes: [number, number][] = [
+      [73.42, 0.045],
+      [146.83, 0.042]
     ];
-    for (const [freq, delay, vol] of notes) {
+    for (const [freq, vol] of subNotes) {
+      const pad = ctx.createOscillator();
+      const padGain = ctx.createGain();
+      const start = now + 0.3;
+      pad.type = 'sine';
+      pad.frequency.setValueAtTime(freq, start);
+      padGain.gain.setValueAtTime(0.0001, start);
+      padGain.gain.linearRampToValueAtTime(vol, start + 0.25);
+      padGain.gain.exponentialRampToValueAtTime(0.0001, start + 1.25);
+      pad.connect(padGain);
+      padGain.connect(ctx.destination);
+      pad.start(start);
+      pad.stop(start + 1.3);
+    }
+
+    // Act 3 (0.72s emblem lock): crisp harmonic impact + crystalline chord (D4 -> A4 -> D5 -> A5)
+    const impact = ctx.createOscillator();
+    const impactGain = ctx.createGain();
+    const lockAt = now + 0.72;
+    impact.type = 'triangle';
+    impact.frequency.setValueAtTime(196, lockAt);
+    impact.frequency.exponentialRampToValueAtTime(65.41, lockAt + 0.24);
+    impactGain.gain.setValueAtTime(0.0001, lockAt);
+    impactGain.gain.linearRampToValueAtTime(0.06, lockAt + 0.012);
+    impactGain.gain.exponentialRampToValueAtTime(0.0001, lockAt + 0.28);
+    impact.connect(impactGain);
+    impactGain.connect(ctx.destination);
+    impact.start(lockAt);
+    impact.stop(lockAt + 0.3);
+
+    const chord: [number, number, number][] = [
+      [293.66, 0.72, 0.045],
+      [440.0, 0.78, 0.04],
+      [587.33, 0.85, 0.045],
+      [880.0, 0.94, 0.032]
+    ];
+    for (const [freq, delay, vol] of chord) {
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       const start = now + delay;
-      osc.type = 'triangle';
+      osc.type = 'sine';
       osc.frequency.setValueAtTime(freq, start);
       gain.gain.setValueAtTime(0.0001, start);
-      gain.gain.linearRampToValueAtTime(vol, start + 0.05);
-      gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.65);
+      gain.gain.linearRampToValueAtTime(vol, start + 0.045);
+      gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.95);
       osc.connect(gain);
       gain.connect(ctx.destination);
       osc.start(start);
-      osc.stop(start + 0.68);
+      osc.stop(start + 1.0);
     }
   } catch {
     // Silent fallback
