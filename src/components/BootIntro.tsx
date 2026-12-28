@@ -58,12 +58,16 @@ export const BootIntro: React.FC<BootIntroProps> = ({
   const doneRef = useRef(false);
   const skippingRef = useRef(false);
   const tlRef = useRef<gsap.core.Timeline | null>(null);
+  const onCompleteRef = useRef(onComplete);
+  onCompleteRef.current = onComplete;
+  const soundEnabledRef = useRef(soundEnabled);
+  soundEnabledRef.current = soundEnabled;
 
   const finish = useCallback(() => {
     if (doneRef.current) return;
     doneRef.current = true;
-    onComplete();
-  }, [onComplete]);
+    onCompleteRef.current();
+  }, []);
 
   const skip = useCallback(() => {
     if (doneRef.current || skippingRef.current) return;
@@ -87,6 +91,8 @@ export const BootIntro: React.FC<BootIntroProps> = ({
     const container = containerRef.current;
     const canvas = canvasRef.current;
     if (!container || !canvas) return;
+
+    burstRef.current = false;
 
     const prefersReduced =
       typeof window !== 'undefined' &&
@@ -224,11 +230,12 @@ export const BootIntro: React.FC<BootIntroProps> = ({
     };
     rafId = requestAnimationFrame(renderParticles);
 
+    const isConsole = variant === 'console';
+    const holdBeforeExit = isConsole ? 1.88 : 1.32;
+    const fallbackTimer = window.setTimeout(finish, (holdBeforeExit + 1.2) * 1000);
+
     // Master GSAP Context (auto-cleans all tweens/transforms on unmount)
     const gsCtx = gsap.context(() => {
-      const isConsole = variant === 'console';
-      const holdBeforeExit = isConsole ? 1.88 : 1.32;
-
       const outerArc = container.querySelector('.boot-outer-arc') as SVGGeometryElement | null;
       const outerLen = outerArc?.getTotalLength?.() || 330;
       if (outerArc) {
@@ -247,7 +254,7 @@ export const BootIntro: React.FC<BootIntroProps> = ({
       );
 
       if (isConsole) {
-        playBootChime(Boolean(soundEnabled));
+        playBootChime(Boolean(soundEnabledRef.current));
         triggerRumble(45, 0.1, 0.14);
       }
 
@@ -351,13 +358,14 @@ export const BootIntro: React.FC<BootIntroProps> = ({
     window.addEventListener('keydown', onKeyDown);
 
     return () => {
+      window.clearTimeout(fallbackTimer);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('resize', resize);
       cancelAnimationFrame(rafId);
       gsCtx.revert();
       tlRef.current = null;
     };
-  }, [finish, skip, soundEnabled, variant]);
+  }, [finish, skip, variant]);
 
   const isConsole = variant === 'console';
 

@@ -51,9 +51,10 @@
 - **Pre-Match Network Burst Test**: 20-probe TCP latency test reporting Min, Avg, P99, Max, Jitter, Packet Loss, and connection grade.
 
 ### Games Hub, In-Game HUD & Analytics
-- **Unified Game Scanner**: Auto-discovers installed games across **Steam**, **Epic Games**, **Riot Games**, **Xbox / PC Game Pass**, and **GOG Galaxy** with per-game presets (*Global Default*, *Competitive FPS*, *Cool & Quiet*).
-- **Click-Through Overlay HUD**: Draggable, customizable corner overlay (`Ctrl+Shift+O`) with 1-click official **Intel PresentMon** downloader for live FPS, 1% lows, and frametime telemetry.
-- **Smart Thermal Advisor & Session Timelines**: Records CPU, GPU temp, watts, RAM, throttle events, and FPS across sessions with CSV/JSON export and actionable preset recommendations.
+- **Unified Game Scanner & Per-Game Overrides**: Auto-discovers installed games across **Steam**, **Epic Games**, **Riot Games**, **EA**, **Ubisoft**, **Xbox / PC Game Pass**, and **GOG Galaxy** with favorites, hiding, playtime tracking, and full per-game overrides (GPU wattage cap, refresh rate, audio device, timer resolution, auto-show HUD, launch arguments, and extra apps to suspend).
+- **Click-Through Overlay HUD**: Draggable, customizable corner overlay (`Ctrl+Shift+O`) with 1-click official **Intel PresentMon** downloader for live FPS, 1% lows, frametime telemetry, and CPU/GPU temperature fallback (`Windows Performance Counters` for AMD/Intel GPUs).
+- **Interactive Session Timeline & Preset Comparison**: Records CPU, GPU temp, watts, throttle events, and FPS across sessions with an interactive multi-series hover chart, side-by-side preset/session comparison deltas, CSV/JSON export, and Smart Thermal Advisor recommendations.
+- **Command Palette, Boot Intro & Auto-Updater**: Press `Ctrl+K` anywhere to jump to tabs, run quick actions, or launch games. Features a GSAP + 60fps canvas boot intro (toggleable in Settings & Console Mode) and built-in GitHub Releases update checking & 1-click installer download.
 - **Windows Startup Apps Manager**: Inspect and reversibly disable `HKCU` / `HKLM` Run entries with local backups.
 
 ---
@@ -87,6 +88,7 @@ The app runs safely as a **Standard User** by default. Click **Elevate** in the 
 | --- | --- |
 | `Ctrl + Shift + G` | Toggle Gaming Mode (Engage / Restore) |
 | `Ctrl + Shift + O` | Toggle click-through In-Game Overlay HUD |
+| `Ctrl + K` | Open Command Palette (navigation, actions & quick launch) |
 | `LB + RB + Start` | Summon app directly into **Console Mode** (XInput chord) |
 
 ### Console Mode Navigation
@@ -132,40 +134,45 @@ flowchart LR
 │   └── services/
 │       ├── battery.ts             # Battery health & AC drain detection
 │       ├── fpsMonitor.ts          # Intel PresentMon downloader & FPS stats
-│       ├── gameScanner.ts         # Steam/Epic/Riot/Xbox/GOG scanner + local art cache
+│       ├── gameArtwork.ts         # Cross-launcher artwork lookup & cache
+│       ├── gameScanner.ts         # Steam/Epic/Riot/EA/Ubisoft/Xbox/GOG scanner
 │       ├── gameWatcher.ts         # Auto-detect running games & trigger sessions
 │       ├── network.ts             # TCP ping monitor & 20-probe burst test
 │       ├── networkQos.ts          # Router detection, speed test & DSCP 46 NetQoS
 │       ├── processes.ts           # Safe process enumeration, kill & RAM trimming
 │       ├── sessionManager.ts      # Snapshot/restore engine, advisor & history
 │       ├── startup.ts             # Reversible HKCU / HKLM startup manager
-│       ├── telemetry.ts           # CPU, RAM & nvidia-smi GPU telemetry
+│       ├── telemetry.ts           # CPU, temp, RAM, nvidia-smi & Win32 GPU perf
 │       ├── tweaks.ts              # Power plans, registry tweaks & service control
+│       ├── updater.ts             # GitHub Releases update check & installer
 │       ├── win32Helper.ts         # Timer lock, standby purge, suspend, Hz & audio
 │       └── xinputListener.ts      # Global LB + RB + Start controller listener
 ├── scripts/
 │   └── generate-icon.js           # Procedural app icon generator
 ├── src/
-│   ├── App.tsx                    # Shell, sidebar nav, accent sync & Console Mode host
+│   ├── App.tsx                    # Shell, sidebar nav, lazy routes & updater
 │   ├── index.css                  # Carbon-dark design tokens & Cinema motion keyframes
 │   ├── components/
 │   │   ├── ActivityLog.tsx        # Filterable session event log
+│   │   ├── BootIntro.tsx          # GSAP + 60fps canvas 4-act boot intro
+│   │   ├── CommandPalette.tsx     # Ctrl+K quick navigation & action launcher
 │   │   ├── ConsoleMode.tsx        # PS5 Cinema Stage full-screen controller UI
 │   │   ├── Dashboard.tsx          # Telemetry overview, session engage & advisor
-│   │   ├── GameAutoDetect.tsx     # Games Hub, launcher scan & per-game presets
+│   │   ├── GameAutoDetect.tsx     # Games Hub, favorites & profile override editor
 │   │   ├── NetworkQos.tsx         # Router QoS companion & 50% bandwidth calculator
 │   │   ├── OverlayHud.tsx         # Click-through customizable corner HUD
 │   │   ├── ProcessManager.tsx     # Process groups, suspend/close & safelist
+│   │   ├── SessionAnalytics.tsx   # Interactive timeline chart & preset compare
 │   │   ├── Sparkline.tsx          # Minimal SVG telemetry sparklines
 │   │   ├── StartupManager.tsx     # Windows Run key manager
-│   │   └── SystemTweaks.tsx       # Power, thermal, HUD, audio & theme settings
+│   │   └── SystemTweaks.tsx       # Power, thermal, HUD, updates & theme settings
 │   ├── hooks/
 │   │   └── useGamepadNavigation.ts # Gamepad/keyboard polling, glyphs & haptics
 │   └── utils/
 │       ├── consoleSounds.ts       # Web Audio synthesized console UI soundscape
 │       └── extractDominantColor.ts # Dominant art color extraction for ambient glow
 └── tests/
-    └── core.test.js               # 18 unit tests (node --test)
+    └── core.test.js               # 23 unit tests (node --test)
 ```
 
 ### Built-In Safety Guarantees
@@ -212,7 +219,7 @@ npm run dev
 | `npm run build` | Compiles `dist-electron/` and builds the production renderer into `dist/` |
 | `npm run build:electron` | Type-checks and compiles Electron main/preload/services TypeScript |
 | `npm run build:renderer` | Bundles the React renderer with Vite |
-| `npm test` | Compiles Electron TypeScript and runs all 18 tests in `tests/core.test.js` |
+| `npm test` | Compiles Electron TypeScript and runs all 23 tests in `tests/core.test.js` |
 | `npm start` | Runs a production build and launches Electron locally |
 | `npm run package:win` | Builds the Windows NSIS installer into `release/` |
 

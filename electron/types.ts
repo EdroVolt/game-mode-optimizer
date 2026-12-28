@@ -58,6 +58,25 @@ export interface GpuPowerLimits {
 export interface GameProfile {
   exeName: string;
   preset: GameProfilePreset;
+  gpuPowerLimitW?: number | null;
+  refreshRateHz?: number | null;
+  audioDeviceId?: string | null;
+  timerResolutionMs?: TimerResolutionMs | null;
+  autoShowOverlay?: boolean;
+  launchArgs?: string;
+  extraSuspendApps?: string[];
+}
+
+export interface UpdateCheckResult {
+  currentVersion: string;
+  latestVersion: string | null;
+  updateAvailable: boolean;
+  releaseUrl: string | null;
+  downloadUrl: string | null;
+  assetName: string | null;
+  releaseNotes: string | null;
+  checkedAt: string;
+  error?: string;
 }
 
 export interface SessionTimelinePoint {
@@ -168,12 +187,14 @@ export interface SessionSummary {
   avgFps: number | null;
   low1PercentFps: number | null;
   throttleEvents?: number;
+  appliedProfilePreset?: GameProfilePreset | null;
   timeline?: SessionTimelinePoint[];
 }
 
 export interface GpuInfo {
   available: boolean;
   name: string;
+  source?: 'nvidia-smi' | 'windows-perf' | 'unavailable';
   usagePercent: number | null;
   vramUsedMB: number | null;
   vramTotalMB: number | null;
@@ -194,6 +215,7 @@ export interface TelemetrySnapshot {
   cpuUsagePercent: number;
   cpuModel: string;
   cpuCores: number;
+  cpuTempC?: number | null;
   ramUsedMB: number;
   ramTotalMB: number;
   ramPercent: number;
@@ -284,6 +306,10 @@ export interface AppSettings {
   enableWindowsDscpQos: boolean;
   // v5.2
   consoleSoundEnabled: boolean;
+  // v7.0
+  bootIntroEnabled: boolean;
+  favoriteGames: string[];
+  hiddenGames: string[];
 }
 
 export interface GameModeRegistryState {
@@ -406,6 +432,7 @@ export interface GameModeApi {
     exeName: string;
     launchUri?: string | null;
     exePath?: string | null;
+    launchArgs?: string | null;
   }) => Promise<{ ok: boolean; message: string }>;
   runNetworkBurstTest: (host?: string) => Promise<NetworkBurstResult>;
   listStartupItems: () => Promise<StartupItem[]>;
@@ -428,6 +455,13 @@ export interface GameModeApi {
   getGameArtwork: (appId: string) => Promise<GameArtworkAssets>;
   // v6.0.1
   resolveGameArtwork: (title: string, appId?: string | null) => Promise<GameArtworkAssets>;
+  // v7.0
+  checkForUpdates: () => Promise<UpdateCheckResult>;
+  downloadAndInstallUpdate: (
+    downloadUrl: string,
+    assetName: string
+  ) => Promise<{ ok: boolean; message: string; path?: string }>;
+  openExternalUrl: (url: string) => Promise<{ ok: boolean; message?: string }>;
   windowSetFullScreen: (fullScreen: boolean) => void;
   windowMinimize: () => void;
   windowMaximize: () => void;

@@ -130,7 +130,10 @@ export const DEFAULT_SETTINGS: AppSettings = {
   globalControllerChordEnabled: true,
   customGameArt: {},
   enableWindowsDscpQos: true,
-  consoleSoundEnabled: true
+  consoleSoundEnabled: true,
+  bootIntroEnabled: true,
+  favoriteGames: [],
+  hiddenGames: []
 };
 
 export function generateAdvisorInsights(
@@ -308,6 +311,11 @@ interface EffectiveProfileConfig {
   gamePriority: GamePriority;
   cpuBoostMode: CpuBoostMode;
   maxProcessorState: number;
+  gpuPowerLimitW: number | null;
+  refreshRateHz: number | null;
+  audioDeviceId: string | null;
+  autoShowOverlay: boolean;
+  extraSuspendApps: string[];
 }
 
 interface SessionMetricsAccumulator {
@@ -338,7 +346,9 @@ function mergeSettings(raw: Partial<AppSettings> | null): AppSettings {
       safelist: [...DEFAULT_SETTINGS.safelist],
       watchedGames: [...DEFAULT_SETTINGS.watchedGames],
       gameProfiles: [],
-      customGameArt: {}
+      customGameArt: {},
+      favoriteGames: [],
+      hiddenGames: []
     };
   }
   return {
@@ -356,7 +366,9 @@ function mergeSettings(raw: Partial<AppSettings> | null): AppSettings {
     safelist: Array.isArray(raw.safelist) ? raw.safelist : [...DEFAULT_SETTINGS.safelist],
     watchedGames: Array.isArray(raw.watchedGames) ? raw.watchedGames : [...DEFAULT_SETTINGS.watchedGames],
     gameProfiles: Array.isArray(raw.gameProfiles) ? raw.gameProfiles : [],
-    customGameArt: raw.customGameArt && typeof raw.customGameArt === 'object' ? { ...raw.customGameArt } : {}
+    customGameArt: raw.customGameArt && typeof raw.customGameArt === 'object' ? { ...raw.customGameArt } : {},
+    favoriteGames: Array.isArray(raw.favoriteGames) ? raw.favoriteGames : [],
+    hiddenGames: Array.isArray(raw.hiddenGames) ? raw.hiddenGames : []
   };
 }
 
@@ -370,6 +382,7 @@ export class SessionManager {
   private readonly onNotify?: (title: string, body: string) => void;
   private readonly getDisplayRefreshHz: () => number | null;
   private readonly isPresentMonAvailableFn: () => boolean;
+  private readonly onAutoShowOverlay?: () => void;
 
   private isAdmin = false;
   private onBattery = false;
@@ -406,6 +419,7 @@ export class SessionManager {
       onNotify?: (title: string, body: string) => void;
       getDisplayRefreshHz?: () => number | null;
       isPresentMonAvailable?: () => boolean;
+      onAutoShowOverlay?: () => void;
     }
   ) {
     fs.mkdirSync(dataDir, { recursive: true });
@@ -418,6 +432,7 @@ export class SessionManager {
     this.onNotify = options?.onNotify;
     this.getDisplayRefreshHz = options?.getDisplayRefreshHz || (() => null);
     this.isPresentMonAvailableFn = options?.isPresentMonAvailable || (() => false);
+    this.onAutoShowOverlay = options?.onAutoShowOverlay;
   }
 
   public async init(): Promise<AppState> {
@@ -690,43 +705,68 @@ export class SessionManager {
   }
 
   public resolveEffectiveConfig(detectedGame?: string): EffectiveProfileConfig {
-    let preset: GameProfilePreset = 'default';
-    if (detectedGame) {
-      const profile = this.settings.gameProfiles.find(
-        (p) => p.exeName.toLowerCase() === detectedGame.toLowerCase()
-      );
-      if (profile) preset = profile.preset;
-    }
+    const profile = detectedGame
+      ? this.settings.gameProfiles.find(
+          (p) => p.exeName.toLowerCase() === detectedGame.toLowerCase()
+        )
+      : undefined;
+    const preset: GameProfilePreset = profile?.preset || 'default';
+
+    let base: {
+      targetPowerPlan: 'high' | 'ultimate';
+      timerResolutionMs: TimerResolutionMs;
+      gamePriority: GamePriority;
+      cpuBoostMode: CpuBoostMode;
+      maxProcessorState: number;
+    };
 
     if (preset === 'competitive') {
-      return {
-        preset,
+      base = {
         targetPowerPlan: 'ultimate',
         timerResolutionMs: 0.5,
         gamePriority: 'High',
         cpuBoostMode: 'aggressive',
         maxProcessorState: 100
       };
-    }
-
-    if (preset === 'thermal_cool') {
-      return {
-        preset,
+    } else if (preset === 'thermal_cool') {
+      base = {
         targetPowerPlan: 'high',
         timerResolutionMs: 1,
         gamePriority: 'AboveNormal',
         cpuBoostMode: 'efficient_aggressive',
         maxProcessorState: 99
       };
+    } else {
+      base = {
+        targetPowerPlan: this.settings.targetPowerPlan,
+        timerResolutionMs: this.settings.timerResolutionMs,
+        gamePriority: this.settings.gamePriority,
+        cpuBoostMode: this.settings.cpuBoostMode,
+        maxProcessorState: this.settings.maxProcessorState
+      };
     }
 
     return {
-      preset: 'default',
-      targetPowerPlan: this.settings.targetPowerPlan,
-      timerResolutionMs: this.settings.timerResolutionMs,
-      gamePriority: this.settings.gamePriority,
-      cpuBoostMode: this.settings.cpuBoostMode,
-      maxProcessorState: this.settings.maxProcessorState
+      preset,
+      ...base,
+      timerResolutionMs:
+        profile?.timerResolutionMs !== undefined && profile.timerResolutionMs !== null
+          ? profile.timerResolutionMs
+          : base.timerResolutionMs,
+      gpuPowerLimitW:
+        profile?.gpuPowerLimitW !== undefined
+          ? profile.gpuPowerLimitW
+          : this.settings.gpuPowerLimitW,
+      refreshRateHz:
+        profile?.refreshRateHz && profile.refreshRateHz > 0 ? profile.refreshRateHz : null,
+      audioDeviceId:
+        profile?.audioDeviceId !== undefined
+          ? profile.audioDeviceId
+          : this.settings.gamingAudioDeviceId,
+      autoShowOverlay: Boolean(profile?.autoShowOverlay),
+      extraSuspendApps: Array.isArray(profile?.extraSuspendApps)
+        ? profile.extraSuspendApps.filter((x) => typeof x === 'string' && x.trim().length > 0).map((x) => x.trim())
+        : []
     };
   }
 
@@ -898,16 +938,20 @@ export class SessionManager {
         originalWifiPowerMode:
           !skipPowerBoost && this.settings.wifiMaxPerfOnEngage ? wifiPowerMode : null,
         originalRefreshHz:
-          !this.onBattery && this.settings.autoRefreshRateEnabled && currentHz ? currentHz : null,
+          !this.onBattery &&
+          (effective.refreshRateHz !== null || this.settings.autoRefreshRateEnabled) &&
+          currentHz
+            ? currentHz
+            : null,
         originalAudioDeviceId:
-          this.settings.gamingAudioDeviceId && defaultAudio
+          effective.audioDeviceId && defaultAudio
             ? defaultAudio.id
             : null,
         originalGameDvr: this.settings.disableGameDvrOnEngage ? gameDvrEnabled : null,
         originalCoolingPolicy:
           !skipPowerBoost && this.settings.activeCoolingPolicyOnEngage ? coolingPolicy : null,
         originalGpuPowerLimitW:
-          !this.onBattery && this.settings.gpuPowerLimitW !== null
+          !this.onBattery && effective.gpuPowerLimitW !== null
             ? this.gpuPowerLimits?.currentW ?? this.gpuPowerLimits?.defaultW ?? null
             : null,
         stoppedServices: [],
@@ -1014,8 +1058,8 @@ export class SessionManager {
           this.addLog('warn', 'power', 'Could not switch to High/Ultimate Performance power plan.');
         }
 
-        if (this.settings.gpuPowerLimitW !== null) {
-          const plRes = await this.adapter.setGpuPowerLimit(this.settings.gpuPowerLimitW);
+        if (effective.gpuPowerLimitW !== null) {
+          const plRes = await this.adapter.setGpuPowerLimit(effective.gpuPowerLimitW);
           this.addLog(plRes.ok ? 'success' : 'warn', 'power', plRes.message);
         }
       }
@@ -1030,30 +1074,42 @@ export class SessionManager {
         );
       }
 
-      // 3. Auto Display Max Refresh Rate
-      if (
-        !this.onBattery &&
-        this.settings.autoRefreshRateEnabled &&
-        this.supportedRefreshRates.length > 0
-      ) {
-        const maxHz = Math.max(...this.supportedRefreshRates);
-        if (!currentHz || Math.round(currentHz) < maxHz) {
-          const ok = await this.adapter.setDisplayRefreshRate(maxHz);
-          this.addLog(
-            ok ? 'success' : 'warn',
-            'tweaks',
-            ok ? `Switched display to ${maxHz} Hz.` : `Could not switch display to ${maxHz} Hz.`
-          );
+      // 3. Display Refresh Rate (per-game override or auto-max)
+      if (!this.onBattery) {
+        if (effective.refreshRateHz !== null) {
+          if (!currentHz || Math.round(currentHz) !== effective.refreshRateHz) {
+            const ok = await this.adapter.setDisplayRefreshRate(effective.refreshRateHz);
+            this.addLog(
+              ok ? 'success' : 'warn',
+              'tweaks',
+              ok
+                ? `Switched display to ${effective.refreshRateHz} Hz (game profile).`
+                : `Could not switch display to ${effective.refreshRateHz} Hz.`
+            );
+          }
+        } else if (
+          this.settings.autoRefreshRateEnabled &&
+          this.supportedRefreshRates.length > 0
+        ) {
+          const maxHz = Math.max(...this.supportedRefreshRates);
+          if (!currentHz || Math.round(currentHz) < maxHz) {
+            const ok = await this.adapter.setDisplayRefreshRate(maxHz);
+            this.addLog(
+              ok ? 'success' : 'warn',
+              'tweaks',
+              ok ? `Switched display to ${maxHz} Hz.` : `Could not switch display to ${maxHz} Hz.`
+            );
+          }
         }
       }
 
       // 4. Audio Device Switch
       if (
-        this.settings.gamingAudioDeviceId &&
-        this.settings.gamingAudioDeviceId !== defaultAudio?.id
+        effective.audioDeviceId &&
+        effective.audioDeviceId !== defaultAudio?.id
       ) {
-        const target = this.audioDevices.find((d) => d.id === this.settings.gamingAudioDeviceId);
-        const ok = await this.adapter.setDefaultAudioDevice(this.settings.gamingAudioDeviceId);
+        const target = this.audioDevices.find((d) => d.id === effective.audioDeviceId);
+        const ok = await this.adapter.setDefaultAudioDevice(effective.audioDeviceId);
         this.addLog(
           ok ? 'success' : 'warn',
           'tweaks',
@@ -1124,11 +1180,24 @@ export class SessionManager {
         }
       }
 
-      // 10. Suspend OR Close background target apps
-      if (this.settings.closeTargetAppsOnEngage && this.settings.killTargets.length > 0) {
+      // 10. Suspend OR Close background target apps (global + per-game extras)
+      const combinedTargetsMap = new Map<string, string>();
+      if (this.settings.closeTargetAppsOnEngage) {
+        for (const t of this.settings.killTargets) {
+          const clean = t.trim();
+          if (clean) combinedTargetsMap.set(clean.toLowerCase(), clean);
+        }
+      }
+      for (const t of effective.extraSuspendApps) {
+        const clean = t.trim();
+        if (clean) combinedTargetsMap.set(clean.toLowerCase(), clean);
+      }
+      const combinedTargets = Array.from(combinedTargetsMap.values());
+
+      if (combinedTargets.length > 0) {
         if (this.settings.backgroundAppAction === 'suspend') {
           const suspendRes = await this.adapter.suspendProcessesByNames(
-            this.settings.killTargets,
+            combinedTargets,
             this.settings.safelist
           );
           snapshot.suspendedProcesses = suspendRes.affected;
@@ -1144,7 +1213,7 @@ export class SessionManager {
           }
         } else {
           const closeRes = await this.adapter.closeProcessesByNames(
-            this.settings.killTargets,
+            combinedTargets,
             this.settings.safelist
           );
           snapshot.closedProcesses = closeRes.closed;
@@ -1243,6 +1312,12 @@ export class SessionManager {
             );
           }
         }
+      }
+
+      // 15. Auto-show HUD overlay if requested by game profile
+      if (effective.autoShowOverlay && this.onAutoShowOverlay) {
+        this.onAutoShowOverlay();
+        this.addLog('info', 'tweaks', `Opened in-game overlay HUD for ${detectedGame || 'session'}.`);
       }
 
       this.snapshot = snapshot;
@@ -1461,6 +1536,7 @@ export class SessionManager {
           avgFps,
           low1PercentFps,
           throttleEvents: this.metrics.throttleEvents,
+          appliedProfilePreset: snap.appliedProfilePreset ?? null,
           timeline: this.metrics.timeline.slice(0, 40)
         };
         this.sessionHistory.unshift(summary);

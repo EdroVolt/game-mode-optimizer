@@ -1,6 +1,6 @@
 {
   "name": "game-mode-optimizer",
-  "version": "6.2.0",
+  "version": "7.0.0",
   "description": "Windows laptop resource optimizer for gaming mode with safe reversible sessions",
   "main": "dist-electron/main.js",
   "author": "GameMode Optimizer",

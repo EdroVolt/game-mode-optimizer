@@ -44,6 +44,10 @@ const api: GameModeApi = {
   getGameArtwork: (appId: string) => ipcRenderer.invoke('gm:getGameArt', appId),
   resolveGameArtwork: (title: string, appId?: string | null) =>
     ipcRenderer.invoke('gm:resolveGameArt', title, appId),
+  checkForUpdates: () => ipcRenderer.invoke('gm:checkForUpdates'),
+  downloadAndInstallUpdate: (downloadUrl: string, assetName: string) =>
+    ipcRenderer.invoke('gm:installUpdate', downloadUrl, assetName),
+  openExternalUrl: (url: string) => ipcRenderer.invoke('gm:openExternalUrl', url),
   windowSetFullScreen: (fullScreen: boolean) => ipcRenderer.send('gm:winSetFullScreen', fullScreen),
   windowMinimize: () => ipcRenderer.send('gm:winMinimize'),
   windowMaximize: () => ipcRenderer.send('gm:winMaximize'),

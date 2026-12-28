@@ -12,6 +12,7 @@ import {
   shell,
   Tray
 } from 'electron';
+import { spawn } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import type {
@@ -31,7 +32,22 @@ import { SessionManager } from './services/sessionManager';
 import { listStartupItems, toggleStartupItem } from './services/startup';
 import { TelemetryService } from './services/telemetry';
 import { flushDns, relaunchAsAdmin } from './services/tweaks';
+import {
+  ALLOWED_RELEASE_PREFIX,
+  checkForGithubUpdate,
+  downloadAndLaunchInstaller
+} from './services/updater';
 import { XInputChordListener } from './services/xinputListener';
+
+function parseLaunchArgs(raw: string): string[] {
+  const args: string[] = [];
+  const regex = /"([^"]*)"|(\S+)/g;
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(raw)) !== null) {
+    args.push(match[1] ?? match[2]);
+  }
+  return args;
+}
 
 // Reduce baseline Chromium RAM/CPU overhead for a background gaming utility
 app.commandLine.appendSwitch('disable-background-networking');
@@ -587,7 +603,7 @@ function registerIpcHandlers(): void {
     'gm:launchGame',
     async (
       _event,
-      game: { exeName: string; launchUri?: string | null; exePath?: string | null }
+      game: { exeName: string; launchUri?: string | null; exePath?: string | null; launchArgs?: string | null }
     ) => {
       // Ensure game is watched so auto-restore triggers on exit
       const settings = sessionManager.getSettings();
@@ -597,6 +613,11 @@ function registerIpcHandlers(): void {
         });
       }
 
+      const profile = settings.gameProfiles.find(
+        (p) => p.exeName.toLowerCase() === game.exeName.toLowerCase()
+      );
+      const launchArgs = (game.launchArgs ?? profile?.launchArgs ?? '').trim();
+
       if (!sessionManager.isGamingModeActive()) {
         await sessionManager.engageGamingMode('auto', game.exeName);
       }
@@ -605,11 +626,32 @@ function registerIpcHandlers(): void {
         game.launchUri &&
         ALLOWED_GAME_URI_PREFIXES.some((prefix) => game.launchUri!.toLowerCase().startsWith(prefix))
       ) {
-        await shell.openExternal(game.launchUri);
+        let uri = game.launchUri;
+        if (launchArgs && uri.toLowerCase().startsWith('steam://run/')) {
+          uri = `${uri.replace(/\/+$/, '')}//${encodeURIComponent(launchArgs)}/`;
+        }
+        await shell.openExternal(uri);
         return { ok: true, message: `Gaming Mode engaged — launching ${game.exeName}...` };
       }
 
       if (game.exePath && game.exePath.toLowerCase().endsWith('.exe') && fs.existsSync(game.exePath)) {
+        if (launchArgs) {
+          try {
+            const parsedArgs = parseLaunchArgs(launchArgs);
+            const child = spawn(game.exePath, parsedArgs, {
+              cwd: path.dirname(game.exePath),
+              detached: true,
+              stdio: 'ignore'
+            });
+            child.unref();
+            return { ok: true, message: `Gaming Mode engaged — launched ${game.exeName}.` };
+          } catch (err) {
+            return {
+              ok: false,
+              message: err instanceof Error ? err.message : `Failed to launch ${game.exeName}.`
+            };
+          }
+        }
         const err = await shell.openPath(game.exePath);
         return err
           ? { ok: false, message: err }
@@ -785,6 +827,20 @@ function registerIpcHandlers(): void {
   ipcMain.handle('gm:resolveGameArt', (_event, title: string, appId?: string | null) =>
     resolveGameArtworkByTitle(userDataDir, title, appId)
   );
+  ipcMain.handle('gm:checkForUpdates', () => checkForGithubUpdate(app.getVersion()));
+  ipcMain.handle('gm:installUpdate', async (_event, downloadUrl: string, assetName: string) => {
+    const res = await downloadAndLaunchInstaller(downloadUrl, assetName);
+    sessionManager.addLog(res.ok ? 'success' : 'warn', 'session', res.message);
+    broadcastState(sessionManager.getState());
+    return res;
+  });
+  ipcMain.handle('gm:openExternalUrl', async (_event, url: string) => {
+    if (typeof url === 'string' && url.startsWith(ALLOWED_RELEASE_PREFIX)) {
+      await shell.openExternal(url);
+      return { ok: true };
+    }
+    return { ok: false, message: 'Blocked: URL not allowed.' };
+  });
   ipcMain.on('gm:winSetFullScreen', (_event, fullScreen: boolean) => {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.setFullScreen(Boolean(fullScreen));
@@ -851,7 +907,8 @@ if (!gotSingleInstanceLock) {
       onPowerPlanChanged: () => telemetryService.invalidatePowerPlanCache(),
       onNotify: sendNotification,
       getDisplayRefreshHz: getPrimaryRefreshHz,
-      isPresentMonAvailable: () => fpsMonitor.isAvailable()
+      isPresentMonAvailable: () => fpsMonitor.isAvailable(),
+      onAutoShowOverlay: () => createOverlayWindow()
     });
 
     latestState = await sessionManager.init();

@@ -23,7 +23,15 @@ const {
   parseGogInfoJson
 } = require('../dist-electron/services/gameScanner.js');
 const { computeBatteryHealthPercent } = require('../dist-electron/services/battery.js');
-const { parseNvidiaSmiCsv } = require('../dist-electron/services/telemetry.js');
+const {
+  parseNvidiaSmiCsv,
+  parseWindowsGpuPerfJson,
+  parseCpuTempCelsius
+} = require('../dist-electron/services/telemetry.js');
+const {
+  compareSemver,
+  parseLatestReleasePayload
+} = require('../dist-electron/services/updater.js');
 const { computeFpsStats } = require('../dist-electron/services/fpsMonitor.js');
 const { computeBurstStats } = require('../dist-electron/services/network.js');
 const {
@@ -695,4 +703,128 @@ test('gameArtwork helpers clean titles and pick accurate Steam store matches', (
     ]),
     208650
   );
+});
+
+test('updater compareSemver and parseLatestReleasePayload validate versions and trusted URLs', () => {
+  assert.equal(compareSemver('7.0.0', '6.2.1'), 1);
+  assert.equal(compareSemver('v6.2.1', '6.2.1'), 0);
+  assert.equal(compareSemver('6.1.9', '6.2.0'), -1);
+
+  const valid = parseLatestReleasePayload('6.2.1', {
+    tag_name: 'v7.0.0',
+    html_url: 'https://github.com/EdroVolt/game-mode-optimizer/releases/tag/v7.0.0',
+    body: 'Major release',
+    assets: [
+      {
+        name: 'GameMode Optimizer Setup 7.0.0.exe',
+        browser_download_url:
+          'https://github.com/EdroVolt/game-mode-optimizer/releases/download/v7.0.0/GameMode.Setup.exe'
+      }
+    ]
+  });
+  assert.equal(valid.updateAvailable, true);
+  assert.equal(valid.latestVersion, '7.0.0');
+  assert.equal(valid.assetName, 'GameMode Optimizer Setup 7.0.0.exe');
+
+  const upToDate = parseLatestReleasePayload('7.0.0', {
+    tag_name: 'v7.0.0',
+    html_url: 'https://github.com/EdroVolt/game-mode-optimizer/releases/tag/v7.0.0',
+    assets: []
+  });
+  assert.equal(upToDate.updateAvailable, false);
+
+  const untrusted = parseLatestReleasePayload('6.0.0', {
+    tag_name: 'v9.0.0',
+    html_url: 'https://evil.example/release',
+    assets: [
+      {
+        name: 'evil.exe',
+        browser_download_url: 'https://evil.example/evil.exe'
+      }
+    ]
+  });
+  assert.equal(untrusted.releaseUrl, null);
+  assert.equal(untrusted.downloadUrl, null);
+});
+
+test('parseWindowsGpuPerfJson and parseCpuTempCelsius handle AMD/Intel fallback and thermal zones', () => {
+  const gpu = parseWindowsGpuPerfJson(
+    JSON.stringify({ name: 'AMD Radeon RX 7600S', usagePercent: 64.28, vramUsedMB: 2048.4, vramTotalMB: 8192 }),
+    'Fallback GPU'
+  );
+  assert.equal(gpu.available, true);
+  assert.equal(gpu.source, 'windows-perf');
+  assert.equal(gpu.name, 'AMD Radeon RX 7600S');
+  assert.equal(gpu.usagePercent, 64.3);
+  assert.equal(gpu.vramUsedMB, 2048);
+  assert.equal(gpu.vramTotalMB, 8192);
+  assert.equal(parseWindowsGpuPerfJson('{"usagePercent":null,"vramUsedMB":null}', 'Fallback GPU'), null);
+  assert.equal(parseWindowsGpuPerfJson('not-json', 'Fallback GPU'), null);
+
+  assert.equal(parseCpuTempCelsius('{"kelvinTenths":3382}'), 65.1);
+  assert.equal(parseCpuTempCelsius('{"kelvin":345}'), 71.9);
+  assert.equal(parseCpuTempCelsius('5'), null);
+  assert.equal(parseCpuTempCelsius('150'), null);
+});
+
+test('SessionManager v7.0 applies per-game overrides, autoShowOverlay, and records preset summary', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gm-v70-test-'));
+  try {
+    const mockState = makeBaseMockState();
+    let overlayShownCount = 0;
+    const manager = new SessionManager(tmpDir, {
+      adapter: createMockAdapter(mockState),
+      getDisplayRefreshHz: () => mockState.refreshHz,
+      onAutoShowOverlay: () => {
+        overlayShownCount++;
+      }
+    });
+    await manager.init();
+
+    assert.equal(DEFAULT_SETTINGS.bootIntroEnabled, true);
+    assert.deepEqual(DEFAULT_SETTINGS.favoriteGames, []);
+    assert.deepEqual(DEFAULT_SETTINGS.hiddenGames, []);
+
+    manager.updateSettings({
+      closeTargetAppsOnEngage: true,
+      killTargets: ['OneDrive.exe'],
+      gpuPowerLimitW: 55,
+      autoRefreshRateEnabled: false,
+      gameProfiles: [
+        {
+          exeName: 'cs2.exe',
+          preset: 'competitive',
+          gpuPowerLimitW: 45,
+          refreshRateHz: 144,
+          audioDeviceId: 'headset-id',
+          timerResolutionMs: 1,
+          autoShowOverlay: true,
+          extraSuspendApps: ['chrome.exe']
+        }
+      ]
+    });
+
+    const eff = manager.resolveEffectiveConfig('cs2.exe');
+    assert.equal(eff.preset, 'competitive');
+    assert.equal(eff.gpuPowerLimitW, 45);
+    assert.equal(eff.refreshRateHz, 144);
+    assert.equal(eff.audioDeviceId, 'headset-id');
+    assert.equal(eff.timerResolutionMs, 1);
+    assert.equal(eff.autoShowOverlay, true);
+    assert.deepEqual(eff.extraSuspendApps, ['chrome.exe']);
+
+    const engaged = await manager.engageGamingMode('auto', 'cs2.exe');
+    assert.equal(engaged.gamingModeActive, true);
+    assert.equal(overlayShownCount, 1);
+    assert.ok(mockState.calls.includes('setGpuPowerLimit:45'));
+    assert.ok(mockState.calls.includes('setRefreshHz:144'));
+    assert.ok(mockState.calls.includes('setAudio:headset-id'));
+    assert.ok(mockState.calls.some((c) => c === 'suspendProcesses:OneDrive.exe,chrome.exe'));
+
+    const restored = await manager.restoreSession('auto');
+    assert.equal(restored.gamingModeActive, false);
+    assert.equal(restored.sessionHistory[0].appliedProfilePreset, 'competitive');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

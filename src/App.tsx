@@ -1,7 +1,8 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
+  ArrowDownToLine,
   Cpu,
   Gamepad2,
   Gauge,
@@ -16,26 +17,52 @@ import {
   Wifi,
   X
 } from 'lucide-react';
-import type { AppSettings, AppState, TelemetrySnapshot } from '../electron/types';
-import { ActivityLog } from './components/ActivityLog';
+import type { AppSettings, AppState, TelemetrySnapshot, UpdateCheckResult } from '../electron/types';
 import { BootIntro } from './components/BootIntro';
-import { CommandPalette, type NavTabId } from './components/CommandPalette';
-import { ConsoleMode } from './components/ConsoleMode';
+import type { NavTabId } from './components/CommandPalette';
 import { Dashboard } from './components/Dashboard';
-import { GameAutoDetect } from './components/GameAutoDetect';
-import { NetworkQos } from './components/NetworkQos';
-import { OverlayHud } from './components/OverlayHud';
-import { ProcessManager } from './components/ProcessManager';
-import { StartupManager } from './components/StartupManager';
-import { SystemTweaks } from './components/SystemTweaks';
+import type { SettingsTab } from './components/SystemTweaks';
+
+const ActivityLog = lazy(() =>
+  import('./components/ActivityLog').then((m) => ({ default: m.ActivityLog }))
+);
+const CommandPalette = lazy(() =>
+  import('./components/CommandPalette').then((m) => ({ default: m.CommandPalette }))
+);
+const ConsoleMode = lazy(() =>
+  import('./components/ConsoleMode').then((m) => ({ default: m.ConsoleMode }))
+);
+const GameAutoDetect = lazy(() =>
+  import('./components/GameAutoDetect').then((m) => ({ default: m.GameAutoDetect }))
+);
+const NetworkQos = lazy(() =>
+  import('./components/NetworkQos').then((m) => ({ default: m.NetworkQos }))
+);
+const OverlayHud = lazy(() =>
+  import('./components/OverlayHud').then((m) => ({ default: m.OverlayHud }))
+);
+const ProcessManager = lazy(() =>
+  import('./components/ProcessManager').then((m) => ({ default: m.ProcessManager }))
+);
+const StartupManager = lazy(() =>
+  import('./components/StartupManager').then((m) => ({ default: m.StartupManager }))
+);
+const SystemTweaks = lazy(() =>
+  import('./components/SystemTweaks').then((m) => ({ default: m.SystemTweaks }))
+);
 
 type TabId = NavTabId;
 
 const MAX_HISTORY = 30;
+const BOOT_INTRO_CACHE_KEY = 'gm:bootIntroEnabled';
 
 export default function App() {
   if (typeof window !== 'undefined' && window.location.hash === '#/overlay') {
-    return <OverlayHud />;
+    return (
+      <Suspense fallback={null}>
+        <OverlayHud />
+      </Suspense>
+    );
   }
 
   const [appState, setAppState] = useState<AppState | null>(null);
@@ -47,7 +74,41 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<TabId>('dashboard');
   const [consoleMode, setConsoleMode] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
-  const [showDesktopBoot, setShowDesktopBoot] = useState(true);
+  const [settingsSubTab, setSettingsSubTab] = useState<SettingsTab | undefined>(undefined);
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+  const [showDesktopBoot, setShowDesktopBoot] = useState(() => {
+    try {
+      return localStorage.getItem(BOOT_INTRO_CACHE_KEY) !== 'false';
+    } catch {
+      return true;
+    }
+  });
+
+  // Mirror bootIntroEnabled setting to localStorage to avoid startup flash when disabled
+  useEffect(() => {
+    if (!appState) return;
+    try {
+      localStorage.setItem(BOOT_INTRO_CACHE_KEY, String(appState.settings.bootIntroEnabled));
+    } catch {
+      // Ignore storage errors
+    }
+    if (!appState.settings.bootIntroEnabled) {
+      setShowDesktopBoot(false);
+    }
+  }, [appState]);
+
+  // Silent background check for updates on GitHub Releases
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void window.gameModeApi
+        .checkForUpdates()
+        .then((res) => {
+          if (!res.error) setUpdateInfo(res);
+        })
+        .catch(() => {});
+    }, 4000);
+    return () => window.clearTimeout(timer);
+  }, []);
 
   // Global Ctrl+K / Cmd+K shortcut for Command Palette
   useEffect(() => {
@@ -217,6 +278,8 @@ export default function App() {
     await window.gameModeApi.relaunchAsAdmin();
   }, []);
 
+  const handleDesktopBootComplete = useCallback(() => setShowDesktopBoot(false), []);
+
   const navItems: { id: TabId; label: string; icon: React.ReactNode }[] = [
     { id: 'dashboard', label: 'Overview', icon: <Gauge className="h-[15px] w-[15px]" /> },
     { id: 'processes', label: 'Processes', icon: <Cpu className="h-[15px] w-[15px]" /> },
@@ -231,19 +294,21 @@ export default function App() {
 
   if (consoleMode && appState) {
     return (
-      <ConsoleMode
-        appState={appState}
-        telemetry={telemetry}
-        onExit={() => setConsoleMode(false)}
-        onEngage={handleEngage}
-        onRestore={handleRestore}
-        onTrimRam={handleTrimRam}
-        onPurgeStandby={handlePurgeStandby}
-        onCleanShaders={handleCleanShaders}
-        onToggleOverlay={handleToggleOverlay}
-        onUpdateSettings={handleUpdateSettings}
-        onSetRefreshRate={handleSetRefreshRate}
-      />
+      <Suspense fallback={<div className="h-screen w-screen bg-[#040407]" />}>
+        <ConsoleMode
+          appState={appState}
+          telemetry={telemetry}
+          onExit={() => setConsoleMode(false)}
+          onEngage={handleEngage}
+          onRestore={handleRestore}
+          onTrimRam={handleTrimRam}
+          onPurgeStandby={handlePurgeStandby}
+          onCleanShaders={handleCleanShaders}
+          onToggleOverlay={handleToggleOverlay}
+          onUpdateSettings={handleUpdateSettings}
+          onSetRefreshRate={handleSetRefreshRate}
+        />
+      </Suspense>
     );
   }
 
@@ -274,6 +339,19 @@ export default function App() {
         </div>
 
         <div className="app-no-drag flex items-center gap-1.5">
+          {updateInfo?.updateAvailable && updateInfo.latestVersion && (
+            <button
+              onClick={() => {
+                setSettingsSubTab('system');
+                setActiveTab('tweaks');
+              }}
+              className="inline-flex items-center gap-1 rounded-md bg-[var(--accent-soft)] border border-[var(--accent-border)] px-2.5 py-1 text-[11px] font-medium text-[var(--accent)] hover:opacity-90 transition cursor-pointer"
+              title="Open update settings"
+            >
+              <ArrowDownToLine className="h-3 w-3" />
+              Update v{updateInfo.latestVersion}
+            </button>
+          )}
           {appState && (
             <button
               onClick={() => setPaletteOpen(true)}
@@ -414,7 +492,7 @@ export default function App() {
             {appState && (
               <div className="pt-1.5 mt-1.5 border-t border-[var(--border-hairline)] flex items-center justify-between text-[10px] text-[var(--text-muted)]">
                 <span>{appState.onBattery ? 'On battery' : 'AC power'}</span>
-                <span>{appState.timerResolutionActiveMs > 0 ? `${appState.timerResolutionActiveMs}ms lock` : 'v6.2'}</span>
+                <span>{appState.timerResolutionActiveMs > 0 ? `${appState.timerResolutionActiveMs}ms lock` : 'v7.0.0'}</span>
               </div>
             )}
           </div>
@@ -476,73 +554,88 @@ export default function App() {
                     onUpdateSettings={handleUpdateSettings}
                   />
                 )}
-                {activeTab === 'processes' && (
-                  <ProcessManager
-                    appState={appState}
-                    onUpdateSettings={handleUpdateSettings}
-                    onRefreshState={refreshState}
-                    onPurgeStandby={handlePurgeStandby}
-                  />
-                )}
-                {activeTab === 'tweaks' && (
-                  <SystemTweaks
-                    appState={appState}
-                    onUpdateSettings={handleUpdateSettings}
-                    onSetPowerPlan={handleSetPowerPlan}
-                    onRelaunchAdmin={handleRelaunchAdmin}
-                    onToggleOverlay={handleToggleOverlay}
-                    onSetOverlayUnlocked={handleSetOverlayUnlocked}
-                    onCleanShaders={handleCleanShaders}
-                    onSetRefreshRate={handleSetRefreshRate}
-                    onRefreshHardware={handleRefreshHardware}
-                    onRefreshState={refreshState}
-                  />
-                )}
-                {activeTab === 'games' && (
-                  <GameAutoDetect
-                    appState={appState}
-                    onUpdateSettings={handleUpdateSettings}
-                  />
-                )}
-                {activeTab === 'network' && (
-                  <NetworkQos
-                    appState={appState}
-                    onUpdateSettings={handleUpdateSettings}
-                  />
-                )}
-                {activeTab === 'startup' && (
-                  <StartupManager
-                    appState={appState}
-                    onRelaunchAdmin={handleRelaunchAdmin}
-                  />
-                )}
-                {activeTab === 'logs' && (
-                  <ActivityLog logs={appState.logs} onClear={handleClearLogs} />
-                )}
+                <Suspense
+                  fallback={
+                    <div className="h-48 flex items-center justify-center text-xs text-[var(--text-muted)]">
+                      Loading…
+                    </div>
+                  }
+                >
+                  {activeTab === 'processes' && (
+                    <ProcessManager
+                      appState={appState}
+                      onUpdateSettings={handleUpdateSettings}
+                      onRefreshState={refreshState}
+                      onPurgeStandby={handlePurgeStandby}
+                    />
+                  )}
+                  {activeTab === 'tweaks' && (
+                    <SystemTweaks
+                      appState={appState}
+                      initialSubTab={settingsSubTab}
+                      updateInfo={updateInfo}
+                      onUpdateInfoChange={setUpdateInfo}
+                      onUpdateSettings={handleUpdateSettings}
+                      onSetPowerPlan={handleSetPowerPlan}
+                      onRelaunchAdmin={handleRelaunchAdmin}
+                      onToggleOverlay={handleToggleOverlay}
+                      onSetOverlayUnlocked={handleSetOverlayUnlocked}
+                      onCleanShaders={handleCleanShaders}
+                      onSetRefreshRate={handleSetRefreshRate}
+                      onRefreshHardware={handleRefreshHardware}
+                      onRefreshState={refreshState}
+                    />
+                  )}
+                  {activeTab === 'games' && (
+                    <GameAutoDetect
+                      appState={appState}
+                      onUpdateSettings={handleUpdateSettings}
+                    />
+                  )}
+                  {activeTab === 'network' && (
+                    <NetworkQos
+                      appState={appState}
+                      onUpdateSettings={handleUpdateSettings}
+                    />
+                  )}
+                  {activeTab === 'startup' && (
+                    <StartupManager
+                      appState={appState}
+                      onRelaunchAdmin={handleRelaunchAdmin}
+                    />
+                  )}
+                  {activeTab === 'logs' && (
+                    <ActivityLog logs={appState.logs} onClear={handleClearLogs} />
+                  )}
+                </Suspense>
               </div>
             )}
           </div>
         </main>
       </div>
 
-      <CommandPalette
-        open={paletteOpen}
-        appState={appState}
-        onClose={() => setPaletteOpen(false)}
-        onNavigate={(tab) => setActiveTab(tab)}
-        onEnterConsoleMode={() => setConsoleMode(true)}
-        onToggleGamingMode={isActive ? handleRestore : handleEngage}
-        onToggleOverlay={handleToggleOverlay}
-        onPurgeStandby={handlePurgeStandby}
-        onTrimRam={handleTrimRam}
-        onCleanShaders={handleCleanShaders}
-        onFlushDns={handleFlushDns}
-      />
+      {paletteOpen && (
+        <Suspense fallback={null}>
+          <CommandPalette
+            open={paletteOpen}
+            appState={appState}
+            onClose={() => setPaletteOpen(false)}
+            onNavigate={(tab) => setActiveTab(tab)}
+            onEnterConsoleMode={() => setConsoleMode(true)}
+            onToggleGamingMode={isActive ? handleRestore : handleEngage}
+            onToggleOverlay={handleToggleOverlay}
+            onPurgeStandby={handlePurgeStandby}
+            onTrimRam={handleTrimRam}
+            onCleanShaders={handleCleanShaders}
+            onFlushDns={handleFlushDns}
+          />
+        </Suspense>
+      )}
 
       {showDesktopBoot && (
         <BootIntro
           variant="desktop"
-          onComplete={() => setShowDesktopBoot(false)}
+          onComplete={handleDesktopBootComplete}
         />
       )}
     </div>

@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowUpRight,
   Check,
   Download,
   FolderOpen,
@@ -21,13 +22,17 @@ import type {
   OverlayLayout,
   OverlayMetricsConfig,
   ShaderCacheCleanResult,
-  TimerResolutionMs
+  TimerResolutionMs,
+  UpdateCheckResult
 } from '../../electron/types';
 
-type SettingsTab = 'performance' | 'thermals' | 'display' | 'overlay' | 'system';
+export type SettingsTab = 'performance' | 'thermals' | 'display' | 'overlay' | 'system';
 
 interface SystemTweaksProps {
   appState: AppState;
+  initialSubTab?: SettingsTab;
+  updateInfo?: UpdateCheckResult | null;
+  onUpdateInfoChange?: (info: UpdateCheckResult | null) => void;
   onUpdateSettings: (partial: Partial<AppSettings>) => Promise<void>;
   onSetPowerPlan: (guid: string) => Promise<void>;
   onRelaunchAdmin: () => Promise<void>;
@@ -106,6 +111,9 @@ const SUB_TABS: { id: SettingsTab; label: string }[] = [
 
 export const SystemTweaks: React.FC<SystemTweaksProps> = ({
   appState,
+  initialSubTab,
+  updateInfo: updateInfoProp,
+  onUpdateInfoChange,
   onUpdateSettings,
   onSetPowerPlan,
   onRelaunchAdmin,
@@ -117,11 +125,51 @@ export const SystemTweaks: React.FC<SystemTweaksProps> = ({
   onRefreshState
 }) => {
   const { settings } = appState;
-  const [subTab, setSubTab] = useState<SettingsTab>('performance');
+  const [subTab, setSubTab] = useState<SettingsTab>(initialSubTab || 'performance');
   const [recording, setRecording] = useState<'toggle' | 'overlay' | null>(null);
   const [cleaning, setCleaning] = useState(false);
   const [downloadingPm, setDownloadingPm] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
+  const [localUpdateInfo, setLocalUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+
+  const updateInfo = updateInfoProp !== undefined ? updateInfoProp : localUpdateInfo;
+  const setUpdateInfo = (info: UpdateCheckResult | null) => {
+    setLocalUpdateInfo(info);
+    onUpdateInfoChange?.(info);
+  };
+
+  useEffect(() => {
+    if (initialSubTab) setSubTab(initialSubTab);
+  }, [initialSubTab]);
+
+  const handleCheckUpdates = async () => {
+    setCheckingUpdate(true);
+    try {
+      const res = await window.gameModeApi.checkForUpdates();
+      setUpdateInfo(res);
+      if (res.error) showNotice(res.error);
+      else if (res.updateAvailable) showNotice(`Update v${res.latestVersion} is available.`);
+      else showNotice(`You are up to date (v${res.currentVersion}).`);
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  const handleInstallUpdate = async () => {
+    if (!updateInfo?.downloadUrl || !updateInfo.assetName) return;
+    setInstallingUpdate(true);
+    try {
+      const res = await window.gameModeApi.downloadAndInstallUpdate(
+        updateInfo.downloadUrl,
+        updateInfo.assetName
+      );
+      showNotice(res.message);
+    } finally {
+      setInstallingUpdate(false);
+    }
+  };
 
   const showNotice = (msg: string) => {
     setNotice(msg);
@@ -685,8 +733,70 @@ export const SystemTweaks: React.FC<SystemTweaksProps> = ({
           </div>
 
           <div className="card overflow-hidden">
+            <ToggleRow title="Boot intro animation" description="Plays the animated logo intro when launching Desktop or Console Mode." checked={settings.bootIntroEnabled} onChange={(val) => void onUpdateSettings({ bootIntroEnabled: val })} />
             <ToggleRow title="Start with Windows" description="Launches silently in the system tray (~30 MB RAM)." checked={settings.startWithWindows} onChange={(val) => void onUpdateSettings({ startWithWindows: val })} />
             <ToggleRow title="Destroy window on close to tray" description="Frees Chromium renderer RAM and GPU memory when minimized." checked={settings.minimizeToTray} onChange={(val) => void onUpdateSettings({ minimizeToTray: val })} />
+          </div>
+
+          <div className="card p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="text-[13px] font-semibold text-[var(--text-primary)]">App updates</div>
+                <p className="text-xs text-[var(--text-muted)] mt-0.5">
+                  Current version: <span className="font-mono text-[var(--text-secondary)]">v{updateInfo?.currentVersion || '7.0.0'}</span>
+                  {updateInfo?.latestVersion && !updateInfo.updateAvailable && (
+                    <span className="text-emerald-400"> · Up to date</span>
+                  )}
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                {updateInfo?.releaseUrl && (
+                  <button
+                    onClick={() => void window.gameModeApi.openExternalUrl(updateInfo.releaseUrl!)}
+                    className="btn-subtle inline-flex items-center gap-1 rounded-lg px-3 py-2 text-xs font-medium cursor-pointer"
+                  >
+                    GitHub <ArrowUpRight className="h-3 w-3" />
+                  </button>
+                )}
+                <button
+                  onClick={() => void handleCheckUpdates()}
+                  disabled={checkingUpdate}
+                  className="btn-subtle inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-medium cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${checkingUpdate ? 'animate-spin' : ''}`} />
+                  {checkingUpdate ? 'Checking…' : 'Check for updates'}
+                </button>
+              </div>
+            </div>
+
+            {updateInfo?.error && (
+              <div className="text-xs text-amber-300">{updateInfo.error}</div>
+            )}
+
+            {updateInfo?.updateAvailable && (
+              <div className="rounded-xl bg-[var(--accent-soft)] border border-[var(--accent-border)] p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs font-semibold text-[var(--text-primary)]">
+                    Version v{updateInfo.latestVersion} is ready to install
+                  </div>
+                  {updateInfo.downloadUrl && updateInfo.assetName && (
+                    <button
+                      onClick={() => void handleInstallUpdate()}
+                      disabled={installingUpdate}
+                      className="btn-accent inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs cursor-pointer disabled:opacity-50"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      {installingUpdate ? 'Downloading…' : 'Download & Install'}
+                    </button>
+                  )}
+                </div>
+                {updateInfo.releaseNotes && (
+                  <pre className="whitespace-pre-wrap font-mono text-[11px] text-[var(--text-secondary)] max-h-28 overflow-y-auto">
+                    {updateInfo.releaseNotes}
+                  </pre>
+                )}
+              </div>
+            )}
           </div>
 
           <div className="card p-5 flex flex-wrap items-center justify-between gap-4">

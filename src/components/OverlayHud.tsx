@@ -71,8 +71,13 @@ export const OverlayHud: React.FC = () => {
             </span>
           )}
           {m.cpu && (
-            <span className="text-zinc-100">
-              <span className="text-zinc-500">CPU</span> {telemetry ? `${telemetry.cpuUsagePercent.toFixed(0)}%` : '—'}
+            <span className="inline-flex items-center gap-1.5 text-zinc-100">
+              <span>
+                <span className="text-zinc-500">CPU</span> {telemetry ? `${telemetry.cpuUsagePercent.toFixed(0)}%` : '—'}
+              </span>
+              {m.temp && telemetry?.cpuTempC != null && (
+                <span className="text-zinc-300">{Math.round(telemetry.cpuTempC)}°</span>
+              )}
             </span>
           )}
           {m.ram && (

@@ -25,6 +25,7 @@ import type {
   StandbyPurgeResult,
   TelemetrySnapshot
 } from '../../electron/types';
+import { SessionComparePanel, SessionTimelineChart } from './SessionAnalytics';
 import { Sparkline } from './Sparkline';
 
 interface DashboardProps {
@@ -456,8 +457,10 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 {telemetry ? `${telemetry.cpuUsagePercent.toFixed(1)}%` : '—'}
               </div>
             </div>
-            <span className="text-[10px] font-mono text-[var(--text-muted)]">
-              {telemetry ? `${telemetry.cpuCores}T` : ''}
+            <span className="text-[10px] font-mono text-[var(--text-muted)] tabular-nums">
+              {telemetry
+                ? `${telemetry.cpuCores}T${telemetry.cpuTempC != null ? ` · ${Math.round(telemetry.cpuTempC)}°C` : ''}`
+                : ''}
             </span>
           </div>
           <Sparkline
@@ -529,7 +532,14 @@ export const Dashboard: React.FC<DashboardProps> = ({
         >
           <div className="flex items-start justify-between">
             <div>
-              <div className="text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">GPU</div>
+              <div className="flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
+                <span>GPU</span>
+                {gpu?.available && gpu.source === 'windows-perf' && (
+                  <span className="rounded bg-white/[0.06] px-1 py-0.2 text-[9px] font-mono normal-case tracking-normal text-[var(--text-secondary)]">
+                    Perf
+                  </span>
+                )}
+              </div>
               <div className="mt-1 font-display text-[28px] leading-none font-bold tabular-nums tracking-tight text-[var(--text-primary)]">
                 {gpu?.available && gpu.usagePercent !== null ? `${gpu.usagePercent.toFixed(0)}%` : 'N/A'}
               </div>
@@ -815,8 +825,15 @@ export const Dashboard: React.FC<DashboardProps> = ({
                         className="accent-[var(--accent)]"
                       />
                       <div className="min-w-0">
-                        <div className="font-medium text-[var(--text-primary)] truncate">
-                          {s.detectedGame || 'Manual session'}
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="font-medium text-[var(--text-primary)] truncate">
+                            {s.detectedGame || 'Manual session'}
+                          </span>
+                          {s.appliedProfilePreset && s.appliedProfilePreset !== 'default' && (
+                            <span className="shrink-0 rounded bg-white/[0.06] border border-[var(--border-hairline)] px-1.5 py-0.2 text-[9px] font-mono text-[var(--text-secondary)]">
+                              {s.appliedProfilePreset === 'competitive' ? 'COMP' : 'COOL'}
+                            </span>
+                          )}
                         </div>
                         <div className="text-[11px] font-mono text-[var(--text-muted)] tabular-nums">
                           {formatDuration(s.durationSec)} · CPU {s.avgCpuPercent}%
@@ -850,41 +867,20 @@ export const Dashboard: React.FC<DashboardProps> = ({
             const target = appState.sessionHistory.find((x) => x.id === selectedTimelineId);
             if (!target?.timeline || target.timeline.length < 2) return null;
             return (
-              <div className="border-t border-[var(--border-hairline)] bg-white/[0.02] px-5 py-3 space-y-2">
-                <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
-                  <span>{target.detectedGame || 'Session'} timeline (CPU % / GPU Temp °C)</span>
-                  <span className="font-mono">{target.throttleEvents ?? 0} throttle events</span>
-                </div>
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <div className="text-[10px] text-[var(--text-muted)] mb-1">CPU %</div>
-                    <Sparkline data={target.timeline.map((p) => p.cpu)} color="var(--accent)" max={100} height={36} />
-                  </div>
-                  <div>
-                    <div className="text-[10px] text-[var(--text-muted)] mb-1">GPU Temp °C</div>
-                    <Sparkline
-                      data={target.timeline.map((p) => p.gpuTemp ?? 0)}
-                      color="var(--status-warn)"
-                      max={100}
-                      height={36}
-                    />
-                  </div>
-                </div>
-              </div>
+              <SessionTimelineChart
+                session={target}
+                onClose={() => setSelectedTimelineId(null)}
+              />
             );
           })()}
 
           {comparedSessions.length === 2 && (
-            <div className="border-t border-[var(--border-hairline)] bg-white/[0.02] px-5 py-3 text-[11px] font-mono tabular-nums space-y-1">
-              <div className="grid grid-cols-3 text-[var(--text-muted)] pb-1">
-                <span>Compare</span>
-                <span className="truncate text-[var(--text-primary)]">{comparedSessions[0].detectedGame || 'Run A'}</span>
-                <span className="truncate text-[var(--text-primary)]">{comparedSessions[1].detectedGame || 'Run B'}</span>
-              </div>
-              <div className="grid grid-cols-3"><span className="text-[var(--text-muted)]">Duration</span><span>{formatDuration(comparedSessions[0].durationSec)}</span><span>{formatDuration(comparedSessions[1].durationSec)}</span></div>
-              <div className="grid grid-cols-3"><span className="text-[var(--text-muted)]">Avg / 1%</span><span>{comparedSessions[0].avgFps ?? '—'} / {comparedSessions[0].low1PercentFps ?? '—'}</span><span>{comparedSessions[1].avgFps ?? '—'} / {comparedSessions[1].low1PercentFps ?? '—'}</span></div>
-              <div className="grid grid-cols-3"><span className="text-[var(--text-muted)]">Peak GPU</span><span>{comparedSessions[0].peakGpuTempC != null ? `${Math.round(comparedSessions[0].peakGpuTempC)}°C` : '—'}</span><span>{comparedSessions[1].peakGpuTempC != null ? `${Math.round(comparedSessions[1].peakGpuTempC)}°C` : '—'}</span></div>
-            </div>
+            <SessionComparePanel
+              sessionA={comparedSessions[0]}
+              sessionB={comparedSessions[1]}
+              onSwap={() => setCompareIds(([a, b]) => [b, a])}
+              onClear={() => setCompareIds([])}
+            />
           )}
         </div>
       </section>

@@ -5,9 +5,11 @@ import {
   BatteryWarning,
   CheckCircle2,
   Cpu,
+  EyeOff,
   Flame,
   Gamepad2,
   Gauge,
+  ImagePlus,
   Layers,
   MemoryStick,
   Monitor,
@@ -16,6 +18,7 @@ import {
   RefreshCw,
   Shield,
   SlidersHorizontal,
+  Star,
   Thermometer,
   Trash2,
   Volume2,
@@ -29,6 +32,7 @@ import type {
   CpuBoostMode,
   DiscoveredGame,
   GameArtworkAssets,
+  GameProfile,
   GameProfilePreset,
   NetworkBurstResult,
   ShaderCacheCleanResult,
@@ -98,6 +102,25 @@ function rgbStr(rgb: [number, number, number]): string {
   return `${rgb[0]}, ${rgb[1]}, ${rgb[2]}`;
 }
 
+function formatPlaytime(sec: number): string {
+  if (sec < 60) return '<1m';
+  const mins = Math.floor(sec / 60);
+  if (mins < 60) return `${mins}m`;
+  const hrs = Math.floor(mins / 60);
+  const rem = mins % 60;
+  return rem > 0 ? `${hrs}h ${rem}m` : `${hrs}h`;
+}
+
+function formatLastPlayed(iso: string): string {
+  const diffDays = Math.floor((Date.now() - new Date(iso).getTime()) / 86_400_000);
+  if (diffDays <= 0) return 'Today';
+  if (diffDays === 1) return 'Yesterday';
+  if (diffDays < 30) return `${diffDays}d ago`;
+  return new Date(iso).toLocaleDateString();
+}
+
+type LibraryFilter = 'all' | 'favorites' | 'recent';
+
 export const ConsoleMode: React.FC<ConsoleModeProps> = ({
   appState,
   telemetry,
@@ -135,7 +158,8 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
   const [accentRgb, setAccentRgb] = useState<[number, number, number]>([56, 189, 248]);
 
   // Cinematic launch splash state
-  const [showBoot, setShowBoot] = useState(true);
+  const [showBoot, setShowBoot] = useState(() => appState.settings.bootIntroEnabled);
+  const [libraryFilter, setLibraryFilter] = useState<LibraryFilter>('all');
   const [launchingGame, setLaunchingGame] = useState<LibraryEntry | null>(null);
   const [launchStep, setLaunchStep] = useState(0);
 
@@ -144,6 +168,7 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
   const heroFadeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const launchingRef = useRef(false);
   const soundEnabled = appState.settings.consoleSoundEnabled;
+  const handleConsoleBootComplete = useCallback(() => setShowBoot(false), []);
 
   // Enter true fullscreen on Console Mode mount and restore on exit/unmount
   useEffect(() => {
@@ -211,27 +236,72 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
     return () => clearInterval(t);
   }, [refreshLibrary]);
 
-  // Show installed/discovered games on the cinema shelf; fall back to watchedGames only if empty
-  const library = useMemo<LibraryEntry[]>(() => {
-    if (discovered.length > 0) {
-      return discovered.map((g) => ({
-        title: g.title,
-        exeName: g.exeName,
-        launcher: g.launcher,
-        launchUri: g.launchUri,
-        exePath: g.exePath,
-        appId: g.appId || null
-      }));
+  const lastPlayedByExe = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const s of appState.sessionHistory) {
+      if (!s.detectedGame) continue;
+      const key = s.detectedGame.toLowerCase();
+      const prev = map.get(key);
+      if (!prev || s.endedAt > prev) map.set(key, s.endedAt);
     }
-    return appState.settings.watchedGames.map((exe) => ({
-      title: exe.replace(/\.exe$/i, '').replace(/[-_]/g, ' '),
-      exeName: exe,
-      launcher: 'Custom' as const,
-      launchUri: null,
-      exePath: null,
-      appId: null
-    }));
-  }, [discovered, appState.settings.watchedGames]);
+    return map;
+  }, [appState.sessionHistory]);
+
+  const isGameFavorite = useCallback(
+    (exeName: string) =>
+      appState.settings.favoriteGames.some((g) => g.toLowerCase() === exeName.toLowerCase()),
+    [appState.settings.favoriteGames]
+  );
+
+  // Show installed/discovered games on the cinema shelf; respect hidden, favorites & recency
+  const library = useMemo<LibraryEntry[]>(() => {
+    const hiddenSet = new Set(appState.settings.hiddenGames.map((g) => g.toLowerCase()));
+    const raw: LibraryEntry[] =
+      discovered.length > 0
+        ? discovered.map((g) => ({
+            title: g.title,
+            exeName: g.exeName,
+            launcher: g.launcher,
+            launchUri: g.launchUri,
+            exePath: g.exePath,
+            appId: g.appId || null
+          }))
+        : appState.settings.watchedGames.map((exe) => ({
+            title: exe.replace(/\.exe$/i, '').replace(/[-_]/g, ' '),
+            exeName: exe,
+            launcher: 'Custom' as const,
+            launchUri: null,
+            exePath: null,
+            appId: null
+          }));
+
+    const visible = raw.filter((g) => !hiddenSet.has(g.exeName.toLowerCase()));
+    const filtered =
+      libraryFilter === 'favorites'
+        ? visible.filter((g) => isGameFavorite(g.exeName))
+        : libraryFilter === 'recent'
+          ? visible.filter((g) => lastPlayedByExe.has(g.exeName.toLowerCase()))
+          : visible;
+
+    return [...filtered].sort((a, b) => {
+      if (libraryFilter === 'all') {
+        const fa = isGameFavorite(a.exeName) ? 1 : 0;
+        const fb = isGameFavorite(b.exeName) ? 1 : 0;
+        if (fa !== fb) return fb - fa;
+      }
+      const la = lastPlayedByExe.get(a.exeName.toLowerCase()) || '';
+      const lb = lastPlayedByExe.get(b.exeName.toLowerCase()) || '';
+      if (la !== lb) return lb.localeCompare(la);
+      return a.title.localeCompare(b.title);
+    });
+  }, [
+    appState.settings.hiddenGames,
+    appState.settings.watchedGames,
+    discovered,
+    isGameFavorite,
+    lastPlayedByExe,
+    libraryFilter
+  ]);
 
   useEffect(() => {
     if (selectedGameIdx >= library.length && library.length > 0) {
@@ -367,6 +437,27 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
     [appState.settings.gameProfiles]
   );
 
+  const focusedProfile = useMemo(
+    () =>
+      focusedGame
+        ? appState.settings.gameProfiles.find(
+            (p) => p.exeName.toLowerCase() === focusedGame.exeName.toLowerCase()
+          ) || null
+        : null,
+    [appState.settings.gameProfiles, focusedGame]
+  );
+
+  const focusedHasOverrides = Boolean(
+    focusedProfile &&
+      (focusedProfile.gpuPowerLimitW != null ||
+        focusedProfile.refreshRateHz != null ||
+        focusedProfile.audioDeviceId != null ||
+        focusedProfile.timerResolutionMs != null ||
+        focusedProfile.autoShowOverlay ||
+        (focusedProfile.launchArgs && focusedProfile.launchArgs.trim().length > 0) ||
+        (focusedProfile.extraSuspendApps && focusedProfile.extraSuspendApps.length > 0))
+  );
+
   const focusedStats = useMemo(() => {
     if (!focusedGame) return null;
     const lower = focusedGame.exeName.toLowerCase();
@@ -375,25 +466,82 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
     );
     if (matches.length === 0) return null;
     const latest = matches[0];
+    const totalPlaytimeSec = matches.reduce((sum, s) => sum + s.durationSec, 0);
     return {
       sessions: matches.length,
+      totalPlaytimeSec,
+      lastPlayedLabel: formatLastPlayed(latest.endedAt),
       avgFps: latest.avgFps,
       low1Fps: latest.low1PercentFps,
       peakTempC: latest.peakGpuTempC
     };
   }, [appState.sessionHistory, focusedGame]);
 
+  const toggleFavoriteGame = useCallback(
+    async (exeName: string) => {
+      const lower = exeName.toLowerCase();
+      const exists = appState.settings.favoriteGames.some((g) => g.toLowerCase() === lower);
+      await onUpdateSettings({
+        favoriteGames: exists
+          ? appState.settings.favoriteGames.filter((g) => g.toLowerCase() !== lower)
+          : [...appState.settings.favoriteGames, exeName]
+      });
+      playConfirmChime(soundEnabled);
+      showToast(exists ? 'Removed from favorites.' : 'Pinned to favorites.');
+    },
+    [appState.settings.favoriteGames, onUpdateSettings, showToast, soundEnabled]
+  );
+
+  const hideGame = useCallback(
+    async (exeName: string) => {
+      const lower = exeName.toLowerCase();
+      if (!appState.settings.hiddenGames.some((g) => g.toLowerCase() === lower)) {
+        await onUpdateSettings({ hiddenGames: [...appState.settings.hiddenGames, exeName] });
+        playBackTick(soundEnabled);
+        showToast('Game hidden (restore in Desktop → Games Hub).');
+      }
+    },
+    [appState.settings.hiddenGames, onUpdateSettings, showToast, soundEnabled]
+  );
+
+  const pickCoverForGame = useCallback(
+    async (exeName: string) => {
+      const res = await window.gameModeApi.pickGameCoverArt(exeName);
+      if (res.ok) {
+        playConfirmChime(soundEnabled);
+        showToast('Custom cover art updated.');
+      } else if (res.message) {
+        showToast(res.message);
+      }
+    },
+    [showToast, soundEnabled]
+  );
+
   const cycleGamePreset = useCallback(
     async (exeName: string) => {
-      const current = getGamePreset(exeName);
+      const lower = exeName.toLowerCase();
+      const existing = appState.settings.gameProfiles.find((p) => p.exeName.toLowerCase() === lower);
+      const current = existing?.preset || 'default';
       const next = PRESET_ORDER[(PRESET_ORDER.indexOf(current) + 1) % PRESET_ORDER.length];
-      const filtered = appState.settings.gameProfiles.filter((p) => p.exeName.toLowerCase() !== exeName.toLowerCase());
-      await onUpdateSettings({ gameProfiles: next === 'default' ? filtered : [...filtered, { exeName, preset: next }] });
+      const filtered = appState.settings.gameProfiles.filter((p) => p.exeName.toLowerCase() !== lower);
+      const merged: GameProfile = { ...(existing || { exeName }), exeName: existing?.exeName ?? exeName, preset: next };
+      const hasOverrides = Boolean(
+        merged.gpuPowerLimitW != null ||
+          merged.refreshRateHz != null ||
+          merged.audioDeviceId != null ||
+          merged.timerResolutionMs != null ||
+          merged.autoShowOverlay ||
+          (merged.launchArgs && merged.launchArgs.trim().length > 0) ||
+          (merged.extraSuspendApps && merged.extraSuspendApps.length > 0)
+      );
+      await onUpdateSettings({
+        gameProfiles: next === 'default' && !hasOverrides ? filtered : [...filtered, merged]
+      });
       playConfirmChime(soundEnabled);
       triggerRumble(50, 0.14, 0.18);
       showToast(`Profile: ${PRESET_LABELS[next]}`);
     },
-    [appState.settings.gameProfiles, getGamePreset, onUpdateSettings, showToast, soundEnabled]
+    [appState.settings.gameProfiles, onUpdateSettings, showToast, soundEnabled]
   );
 
   const launchGame = useCallback(
@@ -656,6 +804,17 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
         }
       },
       {
+        label: 'Boot intro animation',
+        value: appState.settings.bootIntroEnabled ? 'On' : 'Off',
+        active: appState.settings.bootIntroEnabled,
+        run: async () => {
+          playConfirmChime(soundEnabled);
+          await onUpdateSettings({
+            bootIntroEnabled: !appState.settings.bootIntroEnabled
+          });
+        }
+      },
+      {
         label: 'Auto Console Mode',
         value: appState.settings.autoConsoleModeOnController ? 'On connect' : 'Manual',
         active: appState.settings.autoConsoleModeOnController,
@@ -744,6 +903,39 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
         }
       },
       {
+        label: 'Boot Intro Animation',
+        badge: appState.settings.bootIntroEnabled ? 'ON' : 'OFF',
+        run: async () => {
+          playConfirmChime(soundEnabled);
+          await onUpdateSettings({ bootIntroEnabled: !appState.settings.bootIntroEnabled });
+        }
+      },
+      ...(focusedGame
+        ? [
+            {
+              label: isGameFavorite(focusedGame.exeName) ? 'Unfavorite Game' : 'Favorite Game',
+              badge: isGameFavorite(focusedGame.exeName) ? '★' : '☆',
+              run: async () => {
+                await toggleFavoriteGame(focusedGame.exeName);
+              }
+            },
+            {
+              label: 'Set Custom Cover Art',
+              badge: 'IMG',
+              run: async () => {
+                await pickCoverForGame(focusedGame.exeName);
+              }
+            },
+            {
+              label: 'Hide Game from Library',
+              badge: 'HIDE',
+              run: async () => {
+                await hideGame(focusedGame.exeName);
+              }
+            }
+          ]
+        : []),
+      {
         label: 'Return to Desktop',
         run: async () => {
           setDrawerOpen(false);
@@ -766,6 +958,7 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
     appState.gpuPowerLimits?.maxW,
     appState.healthAudit?.displayRefreshHz,
     appState.overlayVisible,
+    appState.settings.bootIntroEnabled,
     appState.settings.consoleSoundEnabled,
     appState.settings.enableWindowsDscpQos,
     appState.settings.gamingAudioDeviceId,
@@ -774,11 +967,16 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
     cycleGpuPowerLimit,
     cycleRefreshRate,
     exitToDesktop,
+    focusedGame,
+    hideGame,
+    isGameFavorite,
     onPurgeStandby,
     onToggleOverlay,
     onUpdateSettings,
+    pickCoverForGame,
     showToast,
     soundEnabled,
+    toggleFavoriteGame,
     toggleGamingMode
   ]);
 
@@ -1165,7 +1363,18 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
                     className="cinema-pop rounded-full bg-white/[0.08] border border-white/[0.12] backdrop-blur-md px-3 py-1 text-zinc-200"
                   >
                     {PRESET_LABELS[getGamePreset(focusedGame.exeName)]}
+                    {focusedHasOverrides ? ' +' : ''}
                   </span>
+                  {focusedProfile?.gpuPowerLimitW != null && (
+                    <span className="rounded-full bg-white/[0.06] border border-white/[0.1] backdrop-blur-md px-3 py-1 font-mono text-zinc-200">
+                      {focusedProfile.gpuPowerLimitW} W
+                    </span>
+                  )}
+                  {focusedProfile?.refreshRateHz != null && (
+                    <span className="rounded-full bg-white/[0.06] border border-white/[0.1] backdrop-blur-md px-3 py-1 font-mono text-zinc-200">
+                      {focusedProfile.refreshRateHz} Hz target
+                    </span>
+                  )}
                   {appState.healthAudit?.displayRefreshHz && (
                     <span className="rounded-full bg-white/[0.06] border border-white/[0.1] backdrop-blur-md px-3 py-1 font-mono text-zinc-200">
                       {appState.healthAudit.displayRefreshHz} Hz
@@ -1212,20 +1421,28 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
                     className={`${slideAnim} flex flex-wrap items-center gap-3 text-xs font-mono text-zinc-300`}
                     style={{ animationDelay: '130ms' }}
                   >
+                    <span className="inline-flex items-center gap-1.5 rounded-lg bg-black/45 border border-white/10 backdrop-blur-md px-3 py-1.5">
+                      <span className="text-zinc-400">PLAYTIME</span>
+                      <span className="text-white font-semibold">{formatPlaytime(focusedStats.totalPlaytimeSec)}</span>
+                    </span>
+                    <span className="inline-flex items-center gap-1.5 rounded-lg bg-black/45 border border-white/10 backdrop-blur-md px-3 py-1.5">
+                      <span className="text-zinc-400">LAST</span>
+                      <span className="text-white font-semibold">{focusedStats.lastPlayedLabel}</span>
+                    </span>
                     {focusedStats.avgFps !== null && (
                       <span className="inline-flex items-center gap-1.5 rounded-lg bg-black/45 border border-white/10 backdrop-blur-md px-3 py-1.5">
-                        <span className="text-zinc-400">LAST AVG</span>
+                        <span className="text-zinc-400">AVG</span>
                         <span className="text-white font-semibold">{focusedStats.avgFps} FPS</span>
                       </span>
                     )}
                     {focusedStats.peakTempC !== null && (
                       <span className="inline-flex items-center gap-1.5 rounded-lg bg-black/45 border border-white/10 backdrop-blur-md px-3 py-1.5">
-                        <span className="text-zinc-400">PEAK TEMP</span>
+                        <span className="text-zinc-400">PEAK</span>
                         <span className="text-white font-semibold">{Math.round(focusedStats.peakTempC)}°C</span>
                       </span>
                     )}
                     <span className="inline-flex items-center gap-1.5 rounded-lg bg-black/45 border border-white/10 backdrop-blur-md px-3 py-1.5">
-                      <span className="text-zinc-400">SESSIONS</span>
+                      <span className="text-zinc-400">RUNS</span>
                       <span className="text-white font-semibold">{focusedStats.sessions}</span>
                     </span>
                   </div>
@@ -1257,6 +1474,34 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
                     </span>
                   </button>
                   <button
+                    onClick={() => void toggleFavoriteGame(focusedGame.exeName)}
+                    className="rounded-full bg-white/[0.08] hover:bg-white/[0.16] active:scale-95 border border-white/[0.14] p-3.5 text-zinc-200 cursor-pointer transition-all duration-200 backdrop-blur-xl"
+                    aria-label={isGameFavorite(focusedGame.exeName) ? 'Unfavorite game' : 'Favorite game'}
+                    title={isGameFavorite(focusedGame.exeName) ? 'Remove from favorites' : 'Pin to favorites'}
+                  >
+                    <Star
+                      className={`h-4 w-4 ${
+                        isGameFavorite(focusedGame.exeName) ? 'fill-amber-400 text-amber-400' : ''
+                      }`}
+                    />
+                  </button>
+                  <button
+                    onClick={() => void pickCoverForGame(focusedGame.exeName)}
+                    className="rounded-full bg-white/[0.08] hover:bg-white/[0.16] active:scale-95 border border-white/[0.14] p-3.5 text-zinc-200 cursor-pointer transition-all duration-200 backdrop-blur-xl"
+                    aria-label="Set custom cover art"
+                    title="Set custom cover art"
+                  >
+                    <ImagePlus className="h-4 w-4" />
+                  </button>
+                  <button
+                    onClick={() => void hideGame(focusedGame.exeName)}
+                    className="rounded-full bg-white/[0.08] hover:bg-white/[0.16] active:scale-95 border border-white/[0.14] p-3.5 text-zinc-200 cursor-pointer transition-all duration-200 backdrop-blur-xl"
+                    aria-label="Hide game"
+                    title="Hide from Console library"
+                  >
+                    <EyeOff className="h-4 w-4" />
+                  </button>
+                  <button
                     onClick={() => void refreshLibrary()}
                     className="rounded-full bg-white/[0.08] hover:bg-white/[0.16] active:scale-95 border border-white/[0.14] p-3.5 text-zinc-200 cursor-pointer transition-all duration-200 backdrop-blur-xl"
                     aria-label="Rescan library"
@@ -1272,6 +1517,36 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
               </div>
             )}
 
+            {/* Library Filter Pills */}
+            <div className="flex items-center gap-2 -mb-3">
+              {(
+                [
+                  { id: 'all', label: 'All Games' },
+                  { id: 'favorites', label: `Favorites (${appState.settings.favoriteGames.length})` },
+                  { id: 'recent', label: 'Recently Played' }
+                ] as const
+              ).map((pill) => {
+                const active = libraryFilter === pill.id;
+                return (
+                  <button
+                    key={pill.id}
+                    onClick={() => {
+                      playTabWhoosh(soundEnabled);
+                      setLibraryFilter(pill.id);
+                      setSelectedGameIdx(0);
+                    }}
+                    className={`rounded-full px-3.5 py-1 text-[11px] font-medium border transition cursor-pointer backdrop-blur-md ${
+                      active
+                        ? 'bg-white text-zinc-950 border-white font-semibold'
+                        : 'bg-white/[0.06] border-white/[0.1] text-zinc-300 hover:bg-white/[0.12]'
+                    }`}
+                  >
+                    {pill.label}
+                  </button>
+                );
+              })}
+            </div>
+
             {/* Floating Frosted-Glass Poster Cover Rail — spatial depth wave */}
             <div className="cinema-enter-rail rounded-2xl bg-white/[0.045] border border-white/[0.09] backdrop-blur-2xl px-6 py-5 shadow-[0_24px_64px_rgba(0,0,0,0.6)]">
               <div className="flex items-end gap-5 overflow-x-auto py-4 px-3 no-scrollbar">
@@ -1280,6 +1555,7 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
                   const dist = Math.abs(idx - selectedGameIdx);
                   const coverUrl = resolveCoverUrl(game);
                   const cardAccent = fallbackAccentForTitle(game.title);
+                  const fav = isGameFavorite(game.exeName);
                   const depthClasses = selected
                     ? 'scale-[1.14] -translate-y-3 z-20 ring-2 ring-white opacity-100'
                     : dist === 1
@@ -1357,6 +1633,12 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
                         {/* Top edge glass specular sheen */}
                         <div className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-white/45 to-transparent" />
 
+                        {fav && (
+                          <div className="absolute top-2.5 right-2.5 z-10 h-5 w-5 rounded-full bg-black/65 border border-amber-400/40 flex items-center justify-center">
+                            <Star className="h-2.5 w-2.5 fill-amber-400 text-amber-400" />
+                          </div>
+                        )}
+
                         {/* Bottom scrim for title */}
                         {coverUrl && (
                           <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/10 to-transparent" />
@@ -1391,7 +1673,9 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
               >
                 <div className="flex items-center justify-between text-xs text-zinc-300">
                   <span className="inline-flex items-center gap-2"><Cpu className="h-3.5 w-3.5" /> CPU</span>
-                  <span className="font-mono text-[10px] text-zinc-400">Load</span>
+                  <span className="font-mono text-[10px] text-zinc-400">
+                    {telemetry?.cpuTempC != null ? `${Math.round(telemetry.cpuTempC)}°C` : 'Load'}
+                  </span>
                 </div>
                 <div className="font-display text-3xl font-bold tabular-nums text-white">
                   {telemetry ? `${telemetry.cpuUsagePercent.toFixed(1)}%` : '—'}
@@ -1823,7 +2107,7 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
         <BootIntro
           variant="console"
           soundEnabled={soundEnabled}
-          onComplete={() => setShowBoot(false)}
+          onComplete={handleConsoleBootComplete}
         />
       )}
     </div>
