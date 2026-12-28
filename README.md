@@ -52,7 +52,9 @@
 
 ### Games Hub, In-Game HUD & Analytics
 - **Unified Game Scanner & Per-Game Overrides**: Auto-discovers installed games across **Steam**, **Epic Games**, **Riot Games**, **EA**, **Ubisoft**, **Xbox / PC Game Pass**, and **GOG Galaxy** with favorites, hiding, playtime tracking, and full per-game overrides (GPU wattage cap, refresh rate, audio device, timer resolution, auto-show HUD, launch arguments, and extra apps to suspend).
-- **Click-Through Overlay HUD**: Draggable, customizable corner overlay (`Ctrl+Shift+O`) with 1-click official **Intel PresentMon** downloader for live FPS, 1% lows, frametime telemetry, and CPU/GPU temperature fallback (`Windows Performance Counters` for AMD/Intel GPUs).
+- **Click-Through Overlay HUD & 60s Benchmark Mode**: Draggable, customizable corner overlay (`Ctrl+Shift+O`) with 1-click official **Intel PresentMon** downloader, live SVG frametime/FPS graph with stutter markers, 1% / 0.1% lows, CPU/GPU temp fallback (`Windows Performance Counters` for AMD/Intel GPUs), and 1-click **60s Benchmark** capture saved to Session History.
+- **Custom Profiles, Per-Process Rules & Reversible Display/HDR**: Save unlimited named profiles beyond built-in presets, set persistent per-process priority & P/E-core affinity rules, and switch display resolution & Windows HDR reversibly per game or globally.
+- **Storage Maintenance, Tray Quick-Launch & Portable Sync**: Categorized cache cleaner (DirectX, NVIDIA, AMD, Steam, Epic, Crash Dumps) with size breakdown and scheduled cleanup, **Quick Launch Favorites** & **Active Profile** radio menu in the system tray, and cloud-folder portable profile sync (`gamemode-portable-bundle.json`).
 - **Interactive Session Timeline & Preset Comparison**: Records CPU, GPU temp, watts, throttle events, and FPS across sessions with an interactive multi-series hover chart, side-by-side preset/session comparison deltas, CSV/JSON export, and Smart Thermal Advisor recommendations.
 - **Command Palette, Boot Intro & Auto-Updater**: Press `Ctrl+K` anywhere to jump to tabs, run quick actions, or launch games. Features a GSAP + 60fps canvas boot intro (toggleable in Settings & Console Mode) and built-in GitHub Releases update checking & 1-click installer download.
 - **Windows Startup Apps Manager**: Inspect and reversibly disable `HKCU` / `HKLM` Run entries with local backups.
@@ -133,12 +135,14 @@ flowchart LR
 │   ├── types.ts                   # Shared TypeScript contracts (main & renderer)
 │   └── services/
 │       ├── battery.ts             # Battery health & AC drain detection
-│       ├── fpsMonitor.ts          # Intel PresentMon downloader & FPS stats
+│       ├── cacheCleaner.ts        # Categorized cache scanner & scheduled cleaner
+│       ├── fpsMonitor.ts          # Intel PresentMon, 0.1% lows & benchmark capture
 │       ├── gameArtwork.ts         # Cross-launcher artwork lookup & cache
 │       ├── gameScanner.ts         # Steam/Epic/Riot/EA/Ubisoft/Xbox/GOG scanner
 │       ├── gameWatcher.ts         # Auto-detect running games & trigger sessions
 │       ├── network.ts             # TCP ping monitor & 20-probe burst test
 │       ├── networkQos.ts          # Router detection, speed test & DSCP 46 NetQoS
+│       ├── portableSync.ts        # Portable cloud-folder profile bundle sync
 │       ├── processes.ts           # Safe process enumeration, kill & RAM trimming
 │       ├── sessionManager.ts      # Snapshot/restore engine, advisor & history
 │       ├── startup.ts             # Reversible HKCU / HKLM startup manager
@@ -172,7 +176,7 @@ flowchart LR
 │       ├── consoleSounds.ts       # Web Audio synthesized console UI soundscape
 │       └── extractDominantColor.ts # Dominant art color extraction for ambient glow
 └── tests/
-    └── core.test.js               # 23 unit tests (node --test)
+    └── core.test.js               # 27 unit tests (node --test)
 ```
 
 ### Built-In Safety Guarantees
@@ -219,7 +223,7 @@ npm run dev
 | `npm run build` | Compiles `dist-electron/` and builds the production renderer into `dist/` |
 | `npm run build:electron` | Type-checks and compiles Electron main/preload/services TypeScript |
 | `npm run build:renderer` | Bundles the React renderer with Vite |
-| `npm test` | Compiles Electron TypeScript and runs all 23 tests in `tests/core.test.js` |
+| `npm test` | Compiles Electron TypeScript and runs all 27 tests in `tests/core.test.js` |
 | `npm start` | Runs a production build and launches Electron locally |
 | `npm run package:win` | Builds the Windows NSIS installer into `release/` |
 

@@ -1,6 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Check, Layers, RefreshCw, Search, Shield, Trash2, Zap } from 'lucide-react';
-import type { AppSettings, AppState, ProcessGroup, StandbyPurgeResult } from '../../electron/types';
+import type {
+  AppSettings,
+  AppState,
+  ProcessGroup,
+  ProcessPriorityLevel,
+  ProcessRule,
+  StandbyPurgeResult
+} from '../../electron/types';
 
 interface ProcessManagerProps {
   appState: AppState;
@@ -93,6 +100,28 @@ export const ProcessManager: React.FC<ProcessManagerProps> = ({
     });
   };
 
+  const getProcessRule = (name: string): ProcessRule | undefined =>
+    appState.settings.processRules.find((r) => r.exeName.toLowerCase() === name.toLowerCase());
+
+  const upsertProcessRule = async (
+    name: string,
+    patch: Partial<Pick<ProcessRule, 'priority' | 'affinity'>>
+  ) => {
+    const lower = name.toLowerCase();
+    const existing = getProcessRule(name);
+    const next: ProcessRule = {
+      exeName: existing?.exeName ?? name,
+      priority: patch.priority ?? existing?.priority ?? 'Normal',
+      affinity: patch.affinity ?? existing?.affinity ?? 'all'
+    };
+    const filtered = appState.settings.processRules.filter((r) => r.exeName.toLowerCase() !== lower);
+    if (next.priority === 'Normal' && next.affinity === 'all') {
+      await onUpdateSettings({ processRules: filtered });
+    } else {
+      await onUpdateSettings({ processRules: [...filtered, next] });
+    }
+  };
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return processes.filter((p) => {
@@ -177,6 +206,15 @@ export const ProcessManager: React.FC<ProcessManagerProps> = ({
             />
           </div>
           <div className="flex items-center gap-4 text-xs text-[var(--text-muted)]">
+            {appState.settings.processRules.length > 0 && (
+              <button
+                onClick={() => void onUpdateSettings({ processRules: [] })}
+                className="text-[var(--accent)] hover:underline cursor-pointer"
+                title="Clear all custom process priority/affinity rules"
+              >
+                {appState.settings.processRules.length} rule(s) · Clear
+              </button>
+            )}
             <label className="inline-flex items-center gap-1.5 cursor-pointer">
               <input type="checkbox" checked={targetsOnly} onChange={(e) => setTargetsOnly(e.target.checked)} className="accent-[var(--accent)]" />
               Targets only ({appState.settings.killTargets.length})
@@ -215,6 +253,45 @@ export const ProcessManager: React.FC<ProcessManagerProps> = ({
                   </td>
                   <td className="py-2.5 px-4 text-right">
                     <div className="inline-flex items-center gap-1.5">
+                      {!proc.isProtected && (() => {
+                        const rule = getProcessRule(proc.name);
+                        return (
+                          <>
+                            <select
+                              value={rule?.priority || 'Normal'}
+                              onChange={(e) =>
+                                void upsertProcessRule(proc.name, {
+                                  priority: e.target.value as ProcessPriorityLevel
+                                })
+                              }
+                              className="input-control px-1.5 py-1 text-[10px]"
+                              title="Persistent priority rule during Gaming Mode"
+                              aria-label={`Priority rule for ${proc.name}`}
+                            >
+                              <option value="Normal">Pri: Auto</option>
+                              <option value="Idle">Idle</option>
+                              <option value="BelowNormal">Below</option>
+                              <option value="AboveNormal">Above</option>
+                              <option value="High">High</option>
+                            </select>
+                            <select
+                              value={rule?.affinity || 'all'}
+                              onChange={(e) =>
+                                void upsertProcessRule(proc.name, {
+                                  affinity: e.target.value as ProcessRule['affinity']
+                                })
+                              }
+                              className="input-control px-1.5 py-1 text-[10px]"
+                              title="Persistent CPU core affinity rule during Gaming Mode"
+                              aria-label={`Affinity rule for ${proc.name}`}
+                            >
+                              <option value="all">Cores: All</option>
+                              <option value="pcores">P-Cores</option>
+                              <option value="ecores">E-Cores</option>
+                            </select>
+                          </>
+                        );
+                      })()}
                       <button
                         onClick={() => void toggleKillTarget(proc.name)}
                         disabled={proc.isProtected && !appState.settings.safelist.some((s) => s.toLowerCase() === proc.name.toLowerCase())}

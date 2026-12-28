@@ -6,22 +6,36 @@ import type { FpsTelemetry } from '../types';
 export function computeFpsStats(msBetweenPresents: number[]): {
   fps: number | null;
   low1PercentFps: number | null;
+  low01PercentFps: number | null;
   frametimeMs: number | null;
+  stutterCount: number;
 } {
   const valid = msBetweenPresents.filter((v) => Number.isFinite(v) && v > 0 && v < 1000);
   if (valid.length === 0) {
-    return { fps: null, low1PercentFps: null, frametimeMs: null };
+    return {
+      fps: null,
+      low1PercentFps: null,
+      low01PercentFps: null,
+      frametimeMs: null,
+      stutterCount: 0
+    };
   }
 
   const avgMs = valid.reduce((a, b) => a + b, 0) / valid.length;
   const sorted = [...valid].sort((a, b) => a - b);
   const p99Idx = Math.min(sorted.length - 1, Math.floor(sorted.length * 0.99));
+  const p999Idx = Math.min(sorted.length - 1, Math.floor(sorted.length * 0.999));
   const p99Ms = sorted[p99Idx];
+  const p999Ms = sorted[p999Idx];
+  const stutterThreshold = Math.max(avgMs * 2, 33.3);
+  const stutterCount = valid.reduce((count, v) => count + (v > stutterThreshold ? 1 : 0), 0);
 
   return {
     fps: Math.round((1000 / avgMs) * 10) / 10,
     low1PercentFps: Math.round((1000 / p99Ms) * 10) / 10,
-    frametimeMs: Math.round(avgMs * 10) / 10
+    low01PercentFps: Math.round((1000 / p999Ms) * 10) / 10,
+    frametimeMs: Math.round(avgMs * 10) / 10,
+    stutterCount
   };
 }
 
@@ -33,14 +47,30 @@ export class FpsMonitor {
     available: false,
     fps: null,
     low1PercentFps: null,
+    low01PercentFps: null,
     frametimeMs: null,
+    stutterCount: 0,
     processName: null
   };
   private appIdx = -1;
   private msIdx = -1;
   private buffer: number[] = [];
+  private recordingBenchmark = false;
+  private benchmarkFrames: number[] = [];
   private lastProcess: string | null = null;
   private flushTimer: NodeJS.Timeout | null = null;
+
+  public startBenchmarkCapture(): void {
+    this.benchmarkFrames = [];
+    this.recordingBenchmark = true;
+  }
+
+  public stopBenchmarkCapture(): number[] {
+    this.recordingBenchmark = false;
+    const frames = this.benchmarkFrames;
+    this.benchmarkFrames = [];
+    return frames;
+  }
 
   constructor(dataDir: string) {
     this.dataDir = dataDir;
@@ -125,6 +155,9 @@ export class FpsMonitor {
             const ms = Number.parseFloat(cols[this.msIdx]);
             if (Number.isFinite(ms) && ms > 0 && ms < 1000) {
               this.buffer.push(ms);
+              if (this.recordingBenchmark && this.benchmarkFrames.length < 30_000) {
+                this.benchmarkFrames.push(ms);
+              }
               if (this.appIdx >= 0 && cols[this.appIdx]) {
                 this.lastProcess = cols[this.appIdx].trim();
               }
@@ -141,7 +174,9 @@ export class FpsMonitor {
           available: stats.fps !== null,
           fps: stats.fps,
           low1PercentFps: stats.low1PercentFps,
+          low01PercentFps: stats.low01PercentFps,
           frametimeMs: stats.frametimeMs,
+          stutterCount: stats.stutterCount,
           processName: this.lastProcess
         };
       }, 1000);
@@ -179,7 +214,9 @@ export class FpsMonitor {
       available: false,
       fps: null,
       low1PercentFps: null,
+      low01PercentFps: null,
       frametimeMs: null,
+      stutterCount: 0,
       processName: null
     };
   }

@@ -18,15 +18,26 @@ import path from 'path';
 import type {
   AppSettings,
   AppState,
+  DiscoveredGame,
   OverlayCorner,
   StartupItem,
   TelemetrySnapshot
 } from './types';
+import {
+  cleanCacheCategories,
+  getDefaultCacheCategories,
+  scanCacheCategories,
+  shouldRunScheduledCleanup
+} from './services/cacheCleaner';
 import { downloadOfficialPresentMon, FpsMonitor } from './services/fpsMonitor';
 import { resolveGameArtworkByTitle } from './services/gameArtwork';
 import { resolveSteamArtworkDataUrls, scanInstalledGames } from './services/gameScanner';
 import { GameWatcher } from './services/gameWatcher';
 import { getRouterNetworkInfo, isPrivateLanIp, runQuickSpeedTest } from './services/networkQos';
+import {
+  readPortableBundleFromFolder,
+  writePortableBundleToFolder
+} from './services/portableSync';
 import { closeProcessesByNames, listProcessGroups, trimWorkingSets } from './services/processes';
 import { SessionManager } from './services/sessionManager';
 import { listStartupItems, toggleStartupItem } from './services/startup';
@@ -102,6 +113,8 @@ let restoreInProgressOnQuit = false;
 let latestState: AppState | null = null;
 let registeredToggleHotkey: string | null = null;
 let registeredOverlayHotkey: string | null = null;
+let cachedDiscoveredGames: DiscoveredGame[] = [];
+let benchmarkTimer: NodeJS.Timeout | null = null;
 
 let sessionManager: SessionManager;
 let telemetryService: TelemetryService;
@@ -161,16 +174,115 @@ function syncBackgroundMonitors(): void {
   );
   const overlayAlive = Boolean(overlayWindow && !overlayWindow.isDestroyed());
   const sessionActive = Boolean(sessionManager?.isGamingModeActive());
+  const benchRunning = Boolean(sessionManager?.getState().benchmark.running);
 
-  telemetryService.setPaused(!mainVisible && !overlayAlive && !sessionActive);
+  telemetryService.setPaused(!mainVisible && !overlayAlive && !sessionActive && !benchRunning);
 
   if (fpsMonitor) {
-    if ((sessionActive || overlayAlive) && fpsMonitor.isAvailable()) {
+    if ((sessionActive || overlayAlive || benchRunning) && fpsMonitor.isAvailable()) {
       fpsMonitor.start();
     } else {
       fpsMonitor.stop();
     }
   }
+}
+
+async function launchGameInternal(game: {
+  exeName: string;
+  launchUri?: string | null;
+  exePath?: string | null;
+  launchArgs?: string | null;
+}): Promise<{ ok: boolean; message: string }> {
+  const settings = sessionManager.getSettings();
+  if (!settings.watchedGames.some((g) => g.toLowerCase() === game.exeName.toLowerCase())) {
+    sessionManager.updateSettings({
+      watchedGames: [...settings.watchedGames, game.exeName]
+    });
+  }
+
+  const profile = settings.gameProfiles.find(
+    (p) => p.exeName.toLowerCase() === game.exeName.toLowerCase()
+  );
+  const launchArgs = (game.launchArgs ?? profile?.launchArgs ?? '').trim();
+
+  if (!sessionManager.isGamingModeActive()) {
+    await sessionManager.engageGamingMode('auto', game.exeName);
+  }
+
+  if (
+    game.launchUri &&
+    ALLOWED_GAME_URI_PREFIXES.some((prefix) => game.launchUri!.toLowerCase().startsWith(prefix))
+  ) {
+    let uri = game.launchUri;
+    if (launchArgs && uri.toLowerCase().startsWith('steam://run/')) {
+      uri = `${uri.replace(/\/+$/, '')}//${encodeURIComponent(launchArgs)}/`;
+    }
+    await shell.openExternal(uri);
+    return { ok: true, message: `Gaming Mode engaged — launching ${game.exeName}...` };
+  }
+
+  if (game.exePath && game.exePath.toLowerCase().endsWith('.exe') && fs.existsSync(game.exePath)) {
+    if (launchArgs) {
+      try {
+        const parsedArgs = parseLaunchArgs(launchArgs);
+        const child = spawn(game.exePath, parsedArgs, {
+          cwd: path.dirname(game.exePath),
+          detached: true,
+          stdio: 'ignore'
+        });
+        child.unref();
+        return { ok: true, message: `Gaming Mode engaged — launched ${game.exeName}.` };
+      } catch (err) {
+        return {
+          ok: false,
+          message: err instanceof Error ? err.message : `Failed to launch ${game.exeName}.`
+        };
+      }
+    }
+    const err = await shell.openPath(game.exePath);
+    return err
+      ? { ok: false, message: err }
+      : { ok: true, message: `Gaming Mode engaged — launched ${game.exeName}.` };
+  }
+
+  return { ok: false, message: 'No launcher URI or executable path available.' };
+}
+
+function stopBenchmarkInternal() {
+  if (benchmarkTimer) {
+    clearInterval(benchmarkTimer);
+    benchmarkTimer = null;
+  }
+  const frames = fpsMonitor ? fpsMonitor.stopBenchmarkCapture() : [];
+  const summary = sessionManager.finishBenchmark(frames);
+  syncBackgroundMonitors();
+  if (summary) {
+    sendNotification(
+      'Benchmark Complete',
+      `${summary.detectedGame}: ${summary.avgFps ?? '—'} FPS avg · ${summary.low1PercentFps ?? '—'} 1% low · ${summary.stutterCount ?? 0} stutters`
+    );
+  }
+  return summary;
+}
+
+function startBenchmarkInternal(durationSec = 60, label?: string) {
+  if (benchmarkTimer) {
+    clearInterval(benchmarkTimer);
+    benchmarkTimer = null;
+  }
+  const state = sessionManager.startBenchmark(durationSec, label);
+  if (fpsMonitor?.isAvailable()) {
+    fpsMonitor.start();
+    fpsMonitor.startBenchmarkCapture();
+  }
+  syncBackgroundMonitors();
+  benchmarkTimer = setInterval(() => {
+    const done = sessionManager.tickBenchmarkElapsed();
+    if (done) {
+      stopBenchmarkInternal();
+    }
+  }, 1000);
+  return state;
 }
 
 function createOverlayWindow(): void {
@@ -340,6 +452,47 @@ function updateTrayMenu(): void {
       : 'GameMode Optimizer — Idle'
   );
 
+  const favs = latestState.settings.favoriteGames || [];
+  const favMenuItems: Electron.MenuItemConstructorOptions[] =
+    favs.length === 0
+      ? [{ label: '(No favorites pinned)', enabled: false }]
+      : favs.slice(0, 10).map((exe) => {
+          const match = cachedDiscoveredGames.find(
+            (g) => g.exeName.toLowerCase() === exe.toLowerCase()
+          );
+          return {
+            label: match ? match.title : exe.replace(/\.exe$/i, ''),
+            click: () => {
+              void launchGameInternal({
+                exeName: match?.exeName || exe,
+                launchUri: match?.launchUri,
+                exePath: match?.exePath
+              }).then((res) => sendNotification('Quick Launch', res.message));
+            }
+          };
+        });
+
+  const customProfiles = latestState.settings.customProfiles || [];
+  const activeProfileId = latestState.settings.activeCustomProfileId;
+  const profileItems: Electron.MenuItemConstructorOptions[] = [
+    {
+      label: 'Global Default',
+      type: 'radio',
+      checked: !activeProfileId,
+      click: () => {
+        sessionManager.updateSettings({ activeCustomProfileId: null });
+      }
+    },
+    ...customProfiles.slice(0, 10).map((p) => ({
+      label: p.name,
+      type: 'radio' as const,
+      checked: activeProfileId === p.id,
+      click: () => {
+        sessionManager.updateSettings({ activeCustomProfileId: p.id });
+      }
+    }))
+  ];
+
   const menu = Menu.buildFromTemplate([
     {
       label: active
@@ -356,6 +509,23 @@ function updateTrayMenu(): void {
       }
     },
     {
+      label: 'Quick Launch Favorites',
+      submenu: favMenuItems
+    },
+    {
+      label: 'Active Profile',
+      submenu: profileItems
+    },
+    {
+      label: latestState.benchmark?.running
+        ? `Stop Benchmark (${latestState.benchmark.elapsedSec}s/${latestState.benchmark.durationSec}s)`
+        : 'Start 60s Benchmark',
+      click: () => {
+        if (latestState?.benchmark?.running) stopBenchmarkInternal();
+        else startBenchmarkInternal(60);
+      }
+    },
+    {
       label: latestState.overlayVisible ? 'Hide In-Game HUD' : 'Show In-Game HUD',
       click: () => {
         toggleOverlay();
@@ -367,6 +537,17 @@ function updateTrayMenu(): void {
         void sessionManager.purgeStandbyListNow().then((res) => {
           sendNotification('Standby List Cleaner', res.message);
         });
+      }
+    },
+    {
+      label: 'Open Console Mode',
+      click: () => {
+        showWindow();
+        setTimeout(() => {
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('gm:enterConsoleMode');
+          }
+        }, 250);
       }
     },
     {
@@ -521,6 +702,9 @@ function registerIpcHandlers(): void {
       if (partial.overlayEnabled) createOverlayWindow();
       else destroyOverlayWindow();
     }
+    if (next.autoSyncOnChange && next.syncFolderPath) {
+      writePortableBundleToFolder(next.syncFolderPath, next, app.getVersion());
+    }
     return nextState;
   });
 
@@ -593,73 +777,80 @@ function registerIpcHandlers(): void {
   ipcMain.handle('gm:setOverlayUnlocked', (_event, unlocked: boolean) =>
     setOverlayUnlocked(unlocked)
   );
-  ipcMain.handle('gm:scanGames', () => scanInstalledGames());
+  ipcMain.handle('gm:scanGames', async () => {
+    const games = await scanInstalledGames();
+    cachedDiscoveredGames = games;
+    updateTrayMenu();
+    return games;
+  });
   ipcMain.handle('gm:cleanShaderCache', () => sessionManager.cleanShaderCachesNow());
   ipcMain.handle('gm:setRefreshRate', (_event, hz: number) =>
     sessionManager.setRefreshRateManual(hz)
   );
+  ipcMain.handle('gm:setDisplayMode', (_event, width: number, height: number, hz?: number | null) =>
+    sessionManager.setDisplayModeManual(width, height, hz)
+  );
+  ipcMain.handle('gm:setHdr', (_event, enabled: boolean) =>
+    sessionManager.setHdrManual(Boolean(enabled))
+  );
+  ipcMain.handle('gm:startBenchmark', (_event, durationSec?: number, label?: string) =>
+    startBenchmarkInternal(durationSec ?? 60, label)
+  );
+  ipcMain.handle('gm:stopBenchmark', () => stopBenchmarkInternal());
+  ipcMain.handle('gm:scanCaches', () => scanCacheCategories());
+  ipcMain.handle('gm:cleanCaches', (_event, categoryIds: string[]) => {
+    const report = cleanCacheCategories(Array.isArray(categoryIds) ? categoryIds : []);
+    sessionManager.updateSettings({ lastCacheCleanAt: new Date().toISOString() });
+    sessionManager.addLog(
+      'success',
+      'tweaks',
+      `Cleaned ${report.filesDeleted} cache files (~${report.freedMB} MB freed).`
+    );
+    broadcastState(sessionManager.getState());
+    return report;
+  });
+  ipcMain.handle('gm:pickSyncFolder', async () => {
+    const opts: Electron.OpenDialogOptions = {
+      title: 'Select Portable Sync Folder (e.g. OneDrive, Dropbox, Google Drive)',
+      properties: ['openDirectory', 'createDirectory']
+    };
+    const res = mainWindow
+      ? await dialog.showOpenDialog(mainWindow, opts)
+      : await dialog.showOpenDialog(opts);
+    if (res.canceled || res.filePaths.length === 0) return { ok: false };
+    const folder = res.filePaths[0];
+    sessionManager.updateSettings({ syncFolderPath: folder });
+    return { ok: true, path: folder };
+  });
+  ipcMain.handle('gm:syncPush', () => {
+    const s = sessionManager.getSettings();
+    if (!s.syncFolderPath) return { ok: false, message: 'Choose a sync folder first.' };
+    const res = writePortableBundleToFolder(s.syncFolderPath, s, app.getVersion());
+    sessionManager.addLog(res.ok ? 'success' : 'warn', 'session', res.message);
+    broadcastState(sessionManager.getState());
+    return res;
+  });
+  ipcMain.handle('gm:syncPull', () => {
+    const s = sessionManager.getSettings();
+    if (!s.syncFolderPath) return { ok: false, message: 'Choose a sync folder first.' };
+    const res = readPortableBundleFromFolder(s.syncFolderPath, s);
+    if (res.ok && res.patch) {
+      const next = sessionManager.updateSettings(res.patch);
+      applyGlobalHotkeys(next.settings);
+      telemetryService.setPingHost(next.settings.pingHost);
+      sessionManager.addLog('success', 'session', res.message);
+      broadcastState(sessionManager.getState());
+      return { ok: true, message: res.message, state: sessionManager.getState() };
+    }
+    return { ok: false, message: res.message };
+  });
 
   ipcMain.handle(
     'gm:launchGame',
-    async (
+    (
       _event,
       game: { exeName: string; launchUri?: string | null; exePath?: string | null; launchArgs?: string | null }
-    ) => {
-      // Ensure game is watched so auto-restore triggers on exit
-      const settings = sessionManager.getSettings();
-      if (!settings.watchedGames.some((g) => g.toLowerCase() === game.exeName.toLowerCase())) {
-        sessionManager.updateSettings({
-          watchedGames: [...settings.watchedGames, game.exeName]
-        });
-      }
-
-      const profile = settings.gameProfiles.find(
-        (p) => p.exeName.toLowerCase() === game.exeName.toLowerCase()
-      );
-      const launchArgs = (game.launchArgs ?? profile?.launchArgs ?? '').trim();
-
-      if (!sessionManager.isGamingModeActive()) {
-        await sessionManager.engageGamingMode('auto', game.exeName);
-      }
-
-      if (
-        game.launchUri &&
-        ALLOWED_GAME_URI_PREFIXES.some((prefix) => game.launchUri!.toLowerCase().startsWith(prefix))
-      ) {
-        let uri = game.launchUri;
-        if (launchArgs && uri.toLowerCase().startsWith('steam://run/')) {
-          uri = `${uri.replace(/\/+$/, '')}//${encodeURIComponent(launchArgs)}/`;
-        }
-        await shell.openExternal(uri);
-        return { ok: true, message: `Gaming Mode engaged — launching ${game.exeName}...` };
-      }
-
-      if (game.exePath && game.exePath.toLowerCase().endsWith('.exe') && fs.existsSync(game.exePath)) {
-        if (launchArgs) {
-          try {
-            const parsedArgs = parseLaunchArgs(launchArgs);
-            const child = spawn(game.exePath, parsedArgs, {
-              cwd: path.dirname(game.exePath),
-              detached: true,
-              stdio: 'ignore'
-            });
-            child.unref();
-            return { ok: true, message: `Gaming Mode engaged — launched ${game.exeName}.` };
-          } catch (err) {
-            return {
-              ok: false,
-              message: err instanceof Error ? err.message : `Failed to launch ${game.exeName}.`
-            };
-          }
-        }
-        const err = await shell.openPath(game.exePath);
-        return err
-          ? { ok: false, message: err }
-          : { ok: true, message: `Gaming Mode engaged — launched ${game.exeName}.` };
-      }
-
-      return { ok: false, message: 'No launcher URI or executable path available.' };
-    }
+    ) => launchGameInternal(game)
   );
 
   ipcMain.handle('gm:runNetworkTest', (_event, host?: string) => {
@@ -924,6 +1115,29 @@ if (!gotSingleInstanceLock) {
 
     registerIpcHandlers();
     createTray();
+
+    void scanInstalledGames()
+      .then((games) => {
+        cachedDiscoveredGames = games;
+        updateTrayMenu();
+      })
+      .catch(() => {});
+
+    if (
+      shouldRunScheduledCleanup(
+        latestState.settings.cacheAutoCleanDays,
+        latestState.settings.lastCacheCleanAt
+      )
+    ) {
+      const ids = getDefaultCacheCategories().map((c) => c.id);
+      const report = cleanCacheCategories(ids);
+      sessionManager.updateSettings({ lastCacheCleanAt: new Date().toISOString() });
+      sessionManager.addLog(
+        'info',
+        'tweaks',
+        `Scheduled cache cleanup removed ${report.filesDeleted} files (~${report.freedMB} MB freed).`
+      );
+    }
 
     const startMinimized = process.argv.includes('--minimized');
     if (!startMinimized) {

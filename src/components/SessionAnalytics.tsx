@@ -126,8 +126,12 @@ export const SessionTimelineChart: React.FC<SessionTimelineChartProps> = ({ sess
             {session.avgFps != null && (
               <span>
                 {Math.round(session.avgFps)} FPS avg
-                {session.low1PercentFps != null ? ` (${Math.round(session.low1PercentFps)} 1%)` : ''}
+                {session.low1PercentFps != null ? ` (${Math.round(session.low1PercentFps)} 1%` : ''}
+                {session.low01PercentFps != null ? ` / ${Math.round(session.low01PercentFps)} 0.1%)` : session.low1PercentFps != null ? ')' : ''}
               </span>
+            )}
+            {session.stutterCount != null && session.stutterCount > 0 && (
+              <span className="text-amber-300">{session.stutterCount} stutters</span>
             )}
             {session.peakGpuTempC != null && <span>Peak {Math.round(session.peakGpuTempC)}°C</span>}
             <span>{session.throttleEvents ?? 0} throttles</span>
@@ -362,6 +366,24 @@ export const SessionComparePanel: React.FC<SessionComparePanelProps> = ({
             <span>{sessionB.low1PercentFps != null ? Math.round(sessionB.low1PercentFps) : '—'}</span>
             <span className="text-right">
               {renderDelta(sessionA.low1PercentFps, sessionB.low1PercentFps, '', true)}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-4 gap-2 py-1.5">
+            <span className="text-[var(--text-muted)]">0.1% Low</span>
+            <span>{sessionA.low01PercentFps != null ? Math.round(sessionA.low01PercentFps) : '—'}</span>
+            <span>{sessionB.low01PercentFps != null ? Math.round(sessionB.low01PercentFps) : '—'}</span>
+            <span className="text-right">
+              {renderDelta(sessionA.low01PercentFps, sessionB.low01PercentFps, '', true)}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-4 gap-2 py-1.5">
+            <span className="text-[var(--text-muted)]">Stutters</span>
+            <span>{sessionA.stutterCount ?? '—'}</span>
+            <span>{sessionB.stutterCount ?? '—'}</span>
+            <span className="text-right">
+              {renderDelta(sessionA.stutterCount, sessionB.stutterCount, '', false)}
             </span>
           </div>
 

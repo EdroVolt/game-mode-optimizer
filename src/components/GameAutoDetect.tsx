@@ -22,6 +22,7 @@ import type {
   GameArtworkAssets,
   GameProfile,
   GameProfilePreset,
+  HdrMode,
   ProcessGroup,
   TimerResolutionMs
 } from '../../electron/types';
@@ -56,8 +57,11 @@ function formatPlaytime(sec: number): string {
 function hasCustomOverrides(p?: GameProfile): boolean {
   if (!p) return false;
   return Boolean(
-    p.gpuPowerLimitW != null ||
+    p.customProfileId ||
+      p.gpuPowerLimitW != null ||
       p.refreshRateHz != null ||
+      p.resolution != null ||
+      (p.hdrMode && p.hdrMode !== 'keep') ||
       p.audioDeviceId != null ||
       p.timerResolutionMs != null ||
       p.autoShowOverlay ||
@@ -774,6 +778,71 @@ export const GameAutoDetect: React.FC<GameAutoDetectProps> = ({ appState, onUpda
                       {dev.name}
                     </option>
                   ))}
+                </select>
+              </div>
+
+              {appState.settings.customProfiles.length > 0 && (
+                <div className="space-y-1">
+                  <label className="text-[var(--text-secondary)] font-medium">Custom profile</label>
+                  <select
+                    value={editingProfile.customProfileId ?? ''}
+                    onChange={(e) =>
+                      void upsertGameProfile(editingExe, {
+                        customProfileId: e.target.value === '' ? null : e.target.value
+                      })
+                    }
+                    className="input-control w-full px-3 py-2 text-xs"
+                  >
+                    <option value="">Use built-in preset</option>
+                    {appState.settings.customProfiles.map((cp) => (
+                      <option key={cp.id} value={cp.id}>
+                        {cp.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <div className="space-y-1">
+                <label className="text-[var(--text-secondary)] font-medium">Resolution override</label>
+                <select
+                  value={
+                    editingProfile.resolution
+                      ? `${editingProfile.resolution.width}x${editingProfile.resolution.height}`
+                      : ''
+                  }
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (!val) {
+                      void upsertGameProfile(editingExe, { resolution: null });
+                    } else {
+                      const [w, h] = val.split('x').map(Number);
+                      void upsertGameProfile(editingExe, { resolution: { width: w, height: h } });
+                    }
+                  }}
+                  className="input-control w-full px-3 py-2 text-xs"
+                >
+                  <option value="">Keep current resolution</option>
+                  {appState.supportedDisplayModes.map((mode) => (
+                    <option key={`${mode.width}x${mode.height}`} value={`${mode.width}x${mode.height}`}>
+                      {mode.width}×{mode.height} (up to {mode.maxHz} Hz)
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-[var(--text-secondary)] font-medium">HDR mode</label>
+                <select
+                  value={editingProfile.hdrMode ?? 'keep'}
+                  onChange={(e) =>
+                    void upsertGameProfile(editingExe, { hdrMode: e.target.value as HdrMode })
+                  }
+                  className="input-control w-full px-3 py-2 text-xs"
+                >
+                  <option value="keep">Keep / Global</option>
+                  <option value="on">Force On</option>
+                  <option value="off">Force Off</option>
                 </select>
               </div>
             </div>

@@ -220,6 +220,20 @@ export const Dashboard: React.FC<DashboardProps> = ({
     }
   };
 
+  const handleToggleBenchmark = async () => {
+    if (appState.benchmark.running) {
+      const res = await window.gameModeApi.stopBenchmark();
+      if (res) {
+        showToast(
+          `Benchmark saved: ${res.avgFps ?? '—'} FPS avg · ${res.low1PercentFps ?? '—'} 1% low · ${res.stutterCount ?? 0} stutters.`
+        );
+      }
+    } else {
+      await window.gameModeApi.startBenchmark(60);
+      showToast('Started 60s benchmark capture.');
+    }
+  };
+
   const handleExportHistory = async (format: 'csv' | 'json') => {
     const res = await window.gameModeApi.exportSessionHistory(format);
     if (res.ok) showToast(`Exported session history (${format.toUpperCase()}).`);
@@ -387,6 +401,20 @@ export const Dashboard: React.FC<DashboardProps> = ({
             >
               <Activity className="h-3 w-3 text-[var(--text-muted)]" />
               {busyAction === 'nettest' ? 'Testing…' : 'Ping Test'}
+            </button>
+            <button
+              onClick={() => void handleToggleBenchmark()}
+              className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-[11px] font-medium cursor-pointer transition ${
+                appState.benchmark.running
+                  ? 'bg-amber-500/20 border border-amber-400/40 text-amber-300'
+                  : 'btn-subtle'
+              }`}
+              title="Capture a 60-second FPS/frametime/thermal benchmark saved to Recent Sessions"
+            >
+              <Flame className={`h-3 w-3 ${appState.benchmark.running ? 'animate-pulse text-amber-300' : 'text-[var(--text-muted)]'}`} />
+              {appState.benchmark.running
+                ? `Stop Bench (${appState.benchmark.elapsedSec}/${appState.benchmark.durationSec}s)`
+                : '60s Benchmark'}
             </button>
           </div>
 
@@ -829,6 +857,11 @@ export const Dashboard: React.FC<DashboardProps> = ({
                           <span className="font-medium text-[var(--text-primary)] truncate">
                             {s.detectedGame || 'Manual session'}
                           </span>
+                          {s.isBenchmark && (
+                            <span className="shrink-0 rounded bg-amber-500/15 border border-amber-400/30 px-1.5 py-0.2 text-[9px] font-mono text-amber-300">
+                              BENCH
+                            </span>
+                          )}
                           {s.appliedProfilePreset && s.appliedProfilePreset !== 'default' && (
                             <span className="shrink-0 rounded bg-white/[0.06] border border-[var(--border-hairline)] px-1.5 py-0.2 text-[9px] font-mono text-[var(--text-secondary)]">
                               {s.appliedProfilePreset === 'competitive' ? 'COMP' : 'COOL'}

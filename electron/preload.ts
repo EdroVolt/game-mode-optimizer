@@ -48,6 +48,17 @@ const api: GameModeApi = {
   downloadAndInstallUpdate: (downloadUrl: string, assetName: string) =>
     ipcRenderer.invoke('gm:installUpdate', downloadUrl, assetName),
   openExternalUrl: (url: string) => ipcRenderer.invoke('gm:openExternalUrl', url),
+  startBenchmark: (durationSec?: number, label?: string) =>
+    ipcRenderer.invoke('gm:startBenchmark', durationSec, label),
+  stopBenchmark: () => ipcRenderer.invoke('gm:stopBenchmark'),
+  setDisplayMode: (width: number, height: number, refreshHz?: number | null) =>
+    ipcRenderer.invoke('gm:setDisplayMode', width, height, refreshHz),
+  setHdrEnabled: (enabled: boolean) => ipcRenderer.invoke('gm:setHdr', enabled),
+  scanCacheCategories: () => ipcRenderer.invoke('gm:scanCaches'),
+  cleanCacheCategories: (categoryIds: string[]) => ipcRenderer.invoke('gm:cleanCaches', categoryIds),
+  pickSyncFolder: () => ipcRenderer.invoke('gm:pickSyncFolder'),
+  syncPushProfile: () => ipcRenderer.invoke('gm:syncPush'),
+  syncPullProfile: () => ipcRenderer.invoke('gm:syncPull'),
   windowSetFullScreen: (fullScreen: boolean) => ipcRenderer.send('gm:winSetFullScreen', fullScreen),
   windowMinimize: () => ipcRenderer.send('gm:winMinimize'),
   windowMaximize: () => ipcRenderer.send('gm:winMaximize'),

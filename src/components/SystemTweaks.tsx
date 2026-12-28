@@ -16,8 +16,11 @@ import type {
   AccentTheme,
   AppSettings,
   AppState,
+  CacheCategoryInfo,
   CpuBoostMode,
+  CustomProfile,
   GamePriority,
+  HdrMode,
   OverlayCorner,
   OverlayLayout,
   OverlayMetricsConfig,
@@ -133,6 +136,90 @@ export const SystemTweaks: React.FC<SystemTweaksProps> = ({
   const [installingUpdate, setInstallingUpdate] = useState(false);
   const [localUpdateInfo, setLocalUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [newProfileName, setNewProfileName] = useState('');
+  const [cacheCategories, setCacheCategories] = useState<CacheCategoryInfo[] | null>(null);
+  const [selectedCaches, setSelectedCaches] = useState<string[]>(['d3d', 'nvidia', 'amd', 'steam', 'epic', 'crashdumps']);
+  const [scanningCaches, setScanningCaches] = useState(false);
+  const [syncBusy, setSyncBusy] = useState(false);
+
+  const handleCreateCustomProfile = async () => {
+    const clean = newProfileName.trim();
+    if (!clean) return;
+    const profile: CustomProfile = {
+      id: `cp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      name: clean,
+      targetPowerPlan: settings.targetPowerPlan,
+      timerResolutionMs: settings.timerResolutionMs,
+      gamePriority: settings.gamePriority,
+      cpuBoostMode: settings.cpuBoostMode,
+      maxProcessorState: settings.maxProcessorState,
+      gpuPowerLimitW: settings.gpuPowerLimitW,
+      refreshRateHz: appState.healthAudit?.displayRefreshHz ?? null,
+      hdrMode: settings.hdrModeOnEngage,
+      autoShowOverlay: false
+    };
+    await onUpdateSettings({ customProfiles: [...settings.customProfiles, profile] });
+    setNewProfileName('');
+    showNotice(`Saved custom profile "${clean}".`);
+  };
+
+  const handleDeleteCustomProfile = async (id: string) => {
+    await onUpdateSettings({
+      customProfiles: settings.customProfiles.filter((p) => p.id !== id),
+      activeCustomProfileId: settings.activeCustomProfileId === id ? null : settings.activeCustomProfileId
+    });
+    showNotice('Deleted custom profile.');
+  };
+
+  const handleScanCaches = async () => {
+    setScanningCaches(true);
+    try {
+      const list = await window.gameModeApi.scanCacheCategories();
+      setCacheCategories(list);
+    } finally {
+      setScanningCaches(false);
+    }
+  };
+
+  const handleCleanSelectedCaches = async () => {
+    setCleaning(true);
+    try {
+      const res = await window.gameModeApi.cleanCacheCategories(selectedCaches);
+      showNotice(`Deleted ${res.filesDeleted} files (${res.freedMB} MB freed).`);
+      await handleScanCaches();
+    } finally {
+      setCleaning(false);
+    }
+  };
+
+  const handlePickSyncFolder = async () => {
+    const res = await window.gameModeApi.pickSyncFolder();
+    if (res.ok && res.path) {
+      await onRefreshState();
+      showNotice(`Sync folder set to ${res.path}`);
+    }
+  };
+
+  const handleSyncPush = async () => {
+    setSyncBusy(true);
+    try {
+      const res = await window.gameModeApi.syncPushProfile();
+      showNotice(res.message);
+    } finally {
+      setSyncBusy(false);
+    }
+  };
+
+  const handleSyncPull = async () => {
+    setSyncBusy(true);
+    try {
+      const res = await window.gameModeApi.syncPullProfile();
+      if (res.ok) await onRefreshState();
+      showNotice(res.message);
+    } finally {
+      setSyncBusy(false);
+    }
+  };
 
   const updateInfo = updateInfoProp !== undefined ? updateInfoProp : localUpdateInfo;
   const setUpdateInfo = (info: UpdateCheckResult | null) => {
@@ -356,6 +443,72 @@ export const SystemTweaks: React.FC<SystemTweaksProps> = ({
             <ToggleRow title="Manage target background apps" description={`Applies "${settings.backgroundAppAction}" to ${settings.killTargets.length} selected apps.`} checked={settings.closeTargetAppsOnEngage} onChange={(val) => void onUpdateSettings({ closeTargetAppsOnEngage: val })} />
             <ToggleRow title="Mute toast notifications" description="Silences Windows pop-up notifications during sessions." checked={settings.muteNotificationsOnEngage} onChange={(val) => void onUpdateSettings({ muteNotificationsOnEngage: val })} />
           </div>
+
+          <div className="card p-5 space-y-3">
+            <div>
+              <div className="text-[13px] font-semibold text-[var(--text-primary)]">Custom profiles</div>
+              <p className="text-xs text-[var(--text-muted)] mt-0.5">
+                Snapshot your current Performance & Thermals settings as a reusable named profile (switchable from the system tray and per-game overrides).
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <input
+                type="text"
+                value={newProfileName}
+                onChange={(e) => setNewProfileName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') void handleCreateCustomProfile();
+                }}
+                placeholder="Profile name (e.g. Silent Night, LAN Tournament)"
+                className="input-control flex-1 min-w-[200px] px-3 py-2 text-xs"
+              />
+              <button
+                onClick={() => void handleCreateCustomProfile()}
+                className="btn-accent rounded-lg px-3.5 py-2 text-xs cursor-pointer"
+              >
+                Save current as profile
+              </button>
+            </div>
+            {settings.customProfiles.length > 0 && (
+              <div className="divide-y divide-[var(--border-hairline)] border-t border-[var(--border-hairline)] pt-1">
+                {settings.customProfiles.map((cp) => {
+                  const isActive = settings.activeCustomProfileId === cp.id;
+                  return (
+                    <div key={cp.id} className="py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div>
+                        <div className="font-medium text-[var(--text-primary)]">{cp.name}</div>
+                        <div className="text-[11px] font-mono text-[var(--text-muted)]">
+                          {cp.targetPowerPlan} · {cp.timerResolutionMs}ms · {cp.gamePriority} · {cp.maxProcessorState}% CPU
+                          {cp.gpuPowerLimitW != null ? ` · ${cp.gpuPowerLimitW}W` : ''}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          onClick={() =>
+                            void onUpdateSettings({ activeCustomProfileId: isActive ? null : cp.id })
+                          }
+                          className={`rounded-md px-2.5 py-1 text-[11px] font-medium cursor-pointer transition ${
+                            isActive
+                              ? 'bg-[var(--accent-soft)] border border-[var(--accent-border)] text-[var(--accent)]'
+                              : 'btn-subtle'
+                          }`}
+                        >
+                          {isActive ? 'Active' : 'Set active'}
+                        </button>
+                        <button
+                          onClick={() => void handleDeleteCustomProfile(cp.id)}
+                          className="btn-subtle rounded-md p-1.5 text-[var(--text-muted)] hover:text-red-400 cursor-pointer"
+                          aria-label={`Delete ${cp.name}`}
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </div>
       )}
 
@@ -536,6 +689,58 @@ export const SystemTweaks: React.FC<SystemTweaksProps> = ({
           <div className="card overflow-hidden">
             <ToggleRow title="Auto-switch to max refresh rate" description="Switches to highest supported Hz when Gaming Mode engages on AC." checked={settings.autoRefreshRateEnabled} onChange={(val) => void onUpdateSettings({ autoRefreshRateEnabled: val })} />
             <ToggleRow title="Drop to 60 Hz on battery" description="Lowers display refresh rate when unplugged for longer battery life." checked={settings.autoLowerHzOnBattery} onChange={(val) => void onUpdateSettings({ autoLowerHzOnBattery: val })} />
+          </div>
+
+          <div className="card p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="text-[13px] font-semibold text-[var(--text-primary)]">Resolution & HDR</div>
+                <p className="text-xs text-[var(--text-muted)] mt-0.5">
+                  Switch display resolution or toggle Windows HDR. Per-game overrides revert automatically when Gaming Mode ends.
+                </p>
+              </div>
+              {appState.hdrEnabled !== null && (
+                <button
+                  onClick={() => void window.gameModeApi.setHdrEnabled(!appState.hdrEnabled)}
+                  className={`rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer transition ${
+                    appState.hdrEnabled
+                      ? 'bg-[var(--accent-soft)] border border-[var(--accent-border)] text-[var(--accent)]'
+                      : 'btn-subtle'
+                  }`}
+                >
+                  HDR: {appState.hdrEnabled ? 'On' : 'Off'}
+                </button>
+              )}
+            </div>
+
+            {appState.supportedDisplayModes.length > 0 && (
+              <div className="flex flex-wrap gap-2">
+                {appState.supportedDisplayModes.slice(0, 8).map((mode) => (
+                  <button
+                    key={`${mode.width}x${mode.height}`}
+                    onClick={() =>
+                      void window.gameModeApi.setDisplayMode(mode.width, mode.height, mode.maxHz)
+                    }
+                    className="btn-subtle rounded-lg px-3 py-1.5 text-xs font-mono cursor-pointer"
+                  >
+                    {mode.width}×{mode.height} · {mode.maxHz}Hz
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[var(--border-hairline)] text-xs">
+              <span className="text-[var(--text-secondary)]">HDR behavior on Gaming Mode engage</span>
+              <select
+                value={settings.hdrModeOnEngage}
+                onChange={(e) => void onUpdateSettings({ hdrModeOnEngage: e.target.value as HdrMode })}
+                className="input-control px-3 py-1.5 text-xs"
+              >
+                <option value="keep">Keep Windows default</option>
+                <option value="on">Force HDR On</option>
+                <option value="off">Force HDR Off</option>
+              </select>
+            </div>
           </div>
         </div>
       )}
@@ -743,7 +948,7 @@ export const SystemTweaks: React.FC<SystemTweaksProps> = ({
               <div>
                 <div className="text-[13px] font-semibold text-[var(--text-primary)]">App updates</div>
                 <p className="text-xs text-[var(--text-muted)] mt-0.5">
-                  Current version: <span className="font-mono text-[var(--text-secondary)]">v{updateInfo?.currentVersion || '7.0.0'}</span>
+                  Current version: <span className="font-mono text-[var(--text-secondary)]">v{updateInfo?.currentVersion || '8.0.0'}</span>
                   {updateInfo?.latestVersion && !updateInfo.updateAvailable && (
                     <span className="text-emerald-400"> · Up to date</span>
                   )}
@@ -799,14 +1004,132 @@ export const SystemTweaks: React.FC<SystemTweaksProps> = ({
             )}
           </div>
 
-          <div className="card p-5 flex flex-wrap items-center justify-between gap-4">
-            <div>
-              <div className="text-[13px] font-semibold text-[var(--text-primary)]">Shader cache cleaner</div>
-              <p className="text-xs text-[var(--text-muted)] mt-0.5">Clears unlocked files in D3DSCache, NVIDIA DX/GLCache, and AMD DxCache.</p>
+          <div className="card p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="text-[13px] font-semibold text-[var(--text-primary)]">Storage & game cache maintenance</div>
+                <p className="text-xs text-[var(--text-muted)] mt-0.5">
+                  Scan and clean unlocked DirectX, NVIDIA, AMD, Steam, Epic web caches, and crash dumps.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <select
+                  value={settings.cacheAutoCleanDays}
+                  onChange={(e) =>
+                    void onUpdateSettings({
+                      cacheAutoCleanDays: Number(e.target.value) as 0 | 7 | 14 | 30
+                    })
+                  }
+                  className="input-control px-2.5 py-1.5 text-xs"
+                  aria-label="Cache auto-clean schedule"
+                >
+                  <option value={0}>Manual only</option>
+                  <option value={7}>Every 7 days</option>
+                  <option value={14}>Every 14 days</option>
+                  <option value={30}>Every 30 days</option>
+                </select>
+                <button
+                  onClick={() => void handleScanCaches()}
+                  disabled={scanningCaches}
+                  className="btn-subtle inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${scanningCaches ? 'animate-spin' : ''}`} />
+                  Scan
+                </button>
+                <button
+                  onClick={() => void handleCleanSelectedCaches()}
+                  disabled={cleaning || selectedCaches.length === 0}
+                  className="btn-accent inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs cursor-pointer disabled:opacity-50"
+                >
+                  <Trash2 className="h-3.5 w-3.5" /> {cleaning ? 'Cleaning…' : 'Clean selected'}
+                </button>
+              </div>
             </div>
-            <button onClick={() => void handleCleanShaders()} disabled={cleaning} className="btn-subtle inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-medium cursor-pointer disabled:opacity-50">
-              <Trash2 className="h-3.5 w-3.5" /> {cleaning ? 'Cleaning…' : 'Clean now'}
-            </button>
+
+            {cacheCategories && (
+              <div className="divide-y divide-[var(--border-hairline)] border-t border-[var(--border-hairline)] text-xs">
+                {cacheCategories.map((cat) => {
+                  const checked = selectedCaches.includes(cat.id);
+                  return (
+                    <label
+                      key={cat.id}
+                      className="py-2.5 flex items-center justify-between gap-3 cursor-pointer"
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() =>
+                            setSelectedCaches((prev) =>
+                              checked ? prev.filter((x) => x !== cat.id) : [...prev, cat.id]
+                            )
+                          }
+                          className="accent-[var(--accent)]"
+                        />
+                        <div>
+                          <div className="font-medium text-[var(--text-primary)]">{cat.label}</div>
+                          <div className="text-[11px] text-[var(--text-muted)]">{cat.description}</div>
+                        </div>
+                      </div>
+                      <span className="font-mono text-[11px] text-[var(--text-secondary)] tabular-nums shrink-0">
+                        {cat.fileCount} files · {cat.sizeMB} MB
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          <div className="card p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="text-[13px] font-semibold text-[var(--text-primary)]">Portable profile sync</div>
+                <p className="text-xs text-[var(--text-muted)] mt-0.5">
+                  Sync custom profiles, game overrides, favorites, and rules via a cloud-synced folder (OneDrive, Dropbox, Google Drive).
+                </p>
+              </div>
+              <button
+                onClick={() => void handlePickSyncFolder()}
+                className="btn-subtle inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer"
+              >
+                <FolderOpen className="h-3.5 w-3.5" /> Choose folder
+              </button>
+            </div>
+            {settings.syncFolderPath && (
+              <div className="space-y-2.5 pt-2 border-t border-[var(--border-hairline)] text-xs">
+                <div className="font-mono text-[11px] text-[var(--text-secondary)] truncate">
+                  {settings.syncFolderPath}
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="inline-flex items-center gap-2 cursor-pointer text-[var(--text-secondary)]">
+                    <input
+                      type="checkbox"
+                      checked={settings.autoSyncOnChange}
+                      onChange={(e) => void onUpdateSettings({ autoSyncOnChange: e.target.checked })}
+                      className="accent-[var(--accent)]"
+                    />
+                    Auto-push on settings change
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <button
+                      onClick={() => void handleSyncPush()}
+                      disabled={syncBusy}
+                      className="btn-subtle inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs cursor-pointer disabled:opacity-50"
+                    >
+                      <Upload className="h-3.5 w-3.5" /> Push
+                    </button>
+                    <button
+                      onClick={() => void handleSyncPull()}
+                      disabled={syncBusy}
+                      className="btn-accent inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs cursor-pointer disabled:opacity-50"
+                    >
+                      <Download className="h-3.5 w-3.5" /> Pull
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
 
           <div className="card overflow-hidden">

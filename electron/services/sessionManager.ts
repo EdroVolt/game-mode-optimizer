@@ -7,17 +7,22 @@ import type {
   AppState,
   AudioDeviceInfo,
   BatteryHealthInfo,
+  BenchmarkState,
   CloseProcessResult,
   CpuBoostMode,
+  DisplayModeInfo,
+  DisplayResolution,
   GameModeRegistryState,
   GamePriority,
   GameProfilePreset,
   GpuPowerLimits,
+  HdrMode,
   LogCategory,
   LogLevel,
   PowerPlanInfo,
   PowerPlanRef,
   ProcessActionResult,
+  ProcessPriorityLevel,
   ServiceStatus,
   SessionSnapshot,
   SessionSummary,
@@ -30,17 +35,23 @@ import type {
   TrimRamResult
 } from '../types';
 import { getBatteryHealth } from './battery';
+import { computeFpsStats } from './fpsMonitor';
 import * as networkQosService from './networkQos';
 import * as processService from './processes';
 import * as tweaksService from './tweaks';
 import {
+  getCurrentDisplayMode,
+  getHdrEnabled,
+  getSupportedDisplayModes,
   getSupportedRefreshRates,
   listAudioPlaybackDevices,
   purgeStandbyList,
   resumeProcessesByNames,
   setDefaultAudioDevice,
+  setDisplayMode,
   setDisplayRefreshRate,
   setGameProcessPriority,
+  setHdrEnabled,
   setProcessAffinity,
   suspendProcessesByNames,
   TimerResolutionController
@@ -133,7 +144,15 @@ export const DEFAULT_SETTINGS: AppSettings = {
   consoleSoundEnabled: true,
   bootIntroEnabled: true,
   favoriteGames: [],
-  hiddenGames: []
+  hiddenGames: [],
+  hdrModeOnEngage: 'keep',
+  customProfiles: [],
+  activeCustomProfileId: null,
+  processRules: [],
+  cacheAutoCleanDays: 0,
+  lastCacheCleanAt: null,
+  syncFolderPath: null,
+  autoSyncOnChange: false
 };
 
 export function generateAdvisorInsights(
@@ -241,10 +260,15 @@ export interface SystemAdapter {
   purgeStandbyList: () => Promise<StandbyPurgeResult>;
   startTimerResolution: (ms: 0.5 | 1) => Promise<boolean>;
   stopTimerResolution: () => void;
-  setGameProcessPriority: (exeName: string, priority: GamePriority) => Promise<boolean>;
+  setGameProcessPriority: (exeName: string, priority: ProcessPriorityLevel) => Promise<boolean>;
   setProcessAffinity: (exeName: string, mode: 'all' | 'pcores' | 'ecores') => Promise<boolean>;
   getSupportedRefreshRates: () => Promise<number[]>;
   setDisplayRefreshRate: (hz: number) => Promise<boolean>;
+  getSupportedDisplayModes?: () => Promise<DisplayModeInfo[]>;
+  getCurrentDisplayMode?: () => Promise<{ width: number; height: number; refreshHz: number } | null>;
+  setDisplayMode?: (width: number, height: number, refreshHz?: number | null) => Promise<boolean>;
+  getHdrEnabled?: () => Promise<boolean | null>;
+  setHdrEnabled?: (enabled: boolean) => Promise<boolean>;
   listAudioPlaybackDevices: () => Promise<AudioDeviceInfo[]>;
   setDefaultAudioDevice: (deviceId: string) => Promise<boolean>;
   cleanShaderCaches: () => Promise<ShaderCacheCleanResult>;
@@ -295,6 +319,11 @@ const defaultAdapter: SystemAdapter = {
   setProcessAffinity,
   getSupportedRefreshRates,
   setDisplayRefreshRate,
+  getSupportedDisplayModes,
+  getCurrentDisplayMode,
+  setDisplayMode,
+  getHdrEnabled,
+  setHdrEnabled,
   listAudioPlaybackDevices,
   setDefaultAudioDevice,
   cleanShaderCaches: tweaksService.cleanShaderCaches,
@@ -313,6 +342,8 @@ interface EffectiveProfileConfig {
   maxProcessorState: number;
   gpuPowerLimitW: number | null;
   refreshRateHz: number | null;
+  resolution: DisplayResolution | null;
+  hdrMode: HdrMode;
   audioDeviceId: string | null;
   autoShowOverlay: boolean;
   extraSuspendApps: string[];
@@ -348,7 +379,9 @@ function mergeSettings(raw: Partial<AppSettings> | null): AppSettings {
       gameProfiles: [],
       customGameArt: {},
       favoriteGames: [],
-      hiddenGames: []
+      hiddenGames: [],
+      customProfiles: [],
+      processRules: []
     };
   }
   return {
@@ -368,7 +401,9 @@ function mergeSettings(raw: Partial<AppSettings> | null): AppSettings {
     gameProfiles: Array.isArray(raw.gameProfiles) ? raw.gameProfiles : [],
     customGameArt: raw.customGameArt && typeof raw.customGameArt === 'object' ? { ...raw.customGameArt } : {},
     favoriteGames: Array.isArray(raw.favoriteGames) ? raw.favoriteGames : [],
-    hiddenGames: Array.isArray(raw.hiddenGames) ? raw.hiddenGames : []
+    hiddenGames: Array.isArray(raw.hiddenGames) ? raw.hiddenGames : [],
+    customProfiles: Array.isArray(raw.customProfiles) ? raw.customProfiles : [],
+    processRules: Array.isArray(raw.processRules) ? raw.processRules : []
   };
 }
 
@@ -397,6 +432,28 @@ export class SessionManager {
   private services: ServiceStatus[] = [];
   private activeDetectedGames: string[] = [];
   private supportedRefreshRates: number[] = [];
+  private supportedDisplayModes: DisplayModeInfo[] = [];
+  private hdrEnabled: boolean | null = null;
+  private benchmark: BenchmarkState = {
+    running: false,
+    startedAt: null,
+    durationSec: 60,
+    elapsedSec: 0,
+    label: null
+  };
+  private benchMetrics: {
+    startedAtMs: number;
+    cpuSum: number;
+    cpuSamples: number;
+    peakCpuPercent: number;
+    peakRamPercent: number;
+    peakGpuTempC: number | null;
+    fpsSamples: number[];
+    low1Samples: number[];
+    throttleEvents: number;
+    timeline: SessionTimelinePoint[];
+    lastTimelineAtMs: number;
+  } | null = null;
   private audioDevices: AudioDeviceInfo[] = [];
   private healthAudit: SystemHealthAudit | null = null;
   private batteryHealth: BatteryHealthInfo | null = null;
@@ -480,6 +537,9 @@ export class SessionManager {
       services: this.services.map((s) => ({ ...s })),
       activeDetectedGames: [...this.activeDetectedGames],
       supportedRefreshRates: [...this.supportedRefreshRates],
+      supportedDisplayModes: this.supportedDisplayModes.map((m) => ({ ...m })),
+      hdrEnabled: this.hdrEnabled,
+      benchmark: { ...this.benchmark },
       audioDevices: this.audioDevices.map((d) => ({ ...d })),
       healthAudit: this.healthAudit ? { ...this.healthAudit } : null,
       batteryHealth: this.batteryHealth ? { ...this.batteryHealth } : null,
@@ -586,16 +646,157 @@ export class SessionManager {
   }
 
   public async refreshHardwareOptions(): Promise<AppState> {
-    const [rates, devices, limits] = await Promise.all([
+    const [rates, devices, limits, modes, hdr] = await Promise.all([
       this.adapter.getSupportedRefreshRates(),
       this.adapter.listAudioPlaybackDevices(),
-      this.adapter.getGpuPowerLimits()
+      this.adapter.getGpuPowerLimits(),
+      this.adapter.getSupportedDisplayModes ? this.adapter.getSupportedDisplayModes() : Promise.resolve([]),
+      this.adapter.getHdrEnabled ? this.adapter.getHdrEnabled() : Promise.resolve(null)
     ]);
     this.supportedRefreshRates = rates;
     this.audioDevices = devices;
     this.gpuPowerLimits = limits;
+    this.supportedDisplayModes = modes;
+    this.hdrEnabled = hdr;
     this.emitChange();
     return this.getState();
+  }
+
+  public async setDisplayModeManual(
+    width: number,
+    height: number,
+    refreshHz?: number | null
+  ): Promise<boolean> {
+    if (!this.adapter.setDisplayMode) return false;
+    const ok = await this.adapter.setDisplayMode(width, height, refreshHz);
+    this.addLog(
+      ok ? 'success' : 'warn',
+      'tweaks',
+      ok
+        ? `Switched display mode to ${width}×${height}${refreshHz ? ` @ ${refreshHz} Hz` : ''}.`
+        : `Failed to switch display mode to ${width}×${height}.`
+    );
+    if (ok) void this.refreshHealthAudit();
+    this.emitChange();
+    return ok;
+  }
+
+  public async setHdrManual(enabled: boolean): Promise<boolean> {
+    if (!this.adapter.setHdrEnabled) return false;
+    const ok = await this.adapter.setHdrEnabled(enabled);
+    if (ok) {
+      this.hdrEnabled = enabled;
+      this.addLog('success', 'tweaks', `Turned Windows HDR ${enabled ? 'on' : 'off'}.`);
+    } else {
+      this.addLog('warn', 'tweaks', 'Could not toggle Windows HDR on this display.');
+    }
+    this.emitChange();
+    return ok;
+  }
+
+  public startBenchmark(durationSec = 60, label?: string): BenchmarkState {
+    const clampedDur = Math.max(10, Math.min(300, Math.round(durationSec)));
+    const gameLabel = label || this.snapshot?.detectedGame || this.activeDetectedGames[0] || 'Benchmark';
+    const nowMs = Date.now();
+    this.benchmark = {
+      running: true,
+      startedAt: new Date(nowMs).toISOString(),
+      durationSec: clampedDur,
+      elapsedSec: 0,
+      label: gameLabel
+    };
+    this.benchMetrics = {
+      startedAtMs: nowMs,
+      cpuSum: 0,
+      cpuSamples: 0,
+      peakCpuPercent: 0,
+      peakRamPercent: 0,
+      peakGpuTempC: null,
+      fpsSamples: [],
+      low1Samples: [],
+      throttleEvents: 0,
+      timeline: [],
+      lastTimelineAtMs: 0
+    };
+    this.addLog('info', 'session', `Started ${clampedDur}s benchmark (${gameLabel}).`);
+    this.emitChange();
+    return { ...this.benchmark };
+  }
+
+  public tickBenchmarkElapsed(): boolean {
+    if (!this.benchmark.running || !this.benchMetrics) return false;
+    const elapsed = Math.floor((Date.now() - this.benchMetrics.startedAtMs) / 1000);
+    if (elapsed !== this.benchmark.elapsedSec) {
+      this.benchmark = { ...this.benchmark, elapsedSec: Math.min(elapsed, this.benchmark.durationSec) };
+      this.emitChange();
+    }
+    return elapsed >= this.benchmark.durationSec;
+  }
+
+  public finishBenchmark(rawFrametimes: number[] = []): SessionSummary | null {
+    if (!this.benchmark.running || !this.benchMetrics) return null;
+    const m = this.benchMetrics;
+    const label = this.benchmark.label || 'Benchmark';
+    const startedAt = this.benchmark.startedAt || new Date(m.startedAtMs).toISOString();
+    const endedAtMs = Date.now();
+    const durationSec = Math.max(1, Math.round((endedAtMs - m.startedAtMs) / 1000));
+
+    const frameStats = rawFrametimes.length > 0 ? computeFpsStats(rawFrametimes) : null;
+    const avgFps =
+      frameStats?.fps ??
+      (m.fpsSamples.length > 0
+        ? Math.round((m.fpsSamples.reduce((a, b) => a + b, 0) / m.fpsSamples.length) * 10) / 10
+        : null);
+    const low1PercentFps =
+      frameStats?.low1PercentFps ??
+      (m.low1Samples.length > 0
+        ? Math.round((m.low1Samples.reduce((a, b) => a + b, 0) / m.low1Samples.length) * 10) / 10
+        : null);
+    const avgCpuPercent =
+      m.cpuSamples > 0 ? Math.round((m.cpuSum / m.cpuSamples) * 10) / 10 : 0;
+
+    const summary: SessionSummary = {
+      id: `bench-${endedAtMs}-${Math.random().toString(36).slice(2, 6)}`,
+      startedAt,
+      endedAt: new Date(endedAtMs).toISOString(),
+      durationSec,
+      trigger: 'manual',
+      detectedGame: label,
+      peakGpuTempC: m.peakGpuTempC,
+      peakCpuPercent: Math.round(m.peakCpuPercent * 10) / 10,
+      avgCpuPercent,
+      peakRamPercent: Math.round(m.peakRamPercent * 10) / 10,
+      ramFreedMB: 0,
+      standbyPurges: 0,
+      avgFps,
+      low1PercentFps,
+      low01PercentFps: frameStats?.low01PercentFps ?? null,
+      stutterCount: frameStats?.stutterCount ?? 0,
+      isBenchmark: true,
+      throttleEvents: m.throttleEvents,
+      appliedProfilePreset: this.snapshot?.appliedProfilePreset ?? this.resolveEffectiveConfig(label).preset,
+      timeline: m.timeline.slice(0, 40)
+    };
+
+    this.benchmark = {
+      running: false,
+      startedAt: null,
+      durationSec: 60,
+      elapsedSec: 0,
+      label: null
+    };
+    this.benchMetrics = null;
+
+    this.sessionHistory.unshift(summary);
+    if (this.sessionHistory.length > 20) this.sessionHistory.length = 20;
+    this.saveSessionHistory();
+    this.addLog(
+      'success',
+      'session',
+      `Benchmark finished (${label}): ${avgFps ?? '—'} FPS avg, ${low1PercentFps ?? '—'} 1% low, ${summary.stutterCount ?? 0} stutters.`
+    );
+    this.emitChange();
+    return summary;
   }
 
   public async refreshHealthAudit(): Promise<SystemHealthAudit> {
@@ -712,21 +913,55 @@ export class SessionManager {
       : undefined;
     const preset: GameProfilePreset = profile?.preset || 'default';
 
+    const customProfile =
+      (profile?.customProfileId
+        ? this.settings.customProfiles.find((c) => c.id === profile.customProfileId)
+        : undefined) ??
+      ((!profile || profile.preset === 'default') && this.settings.activeCustomProfileId
+        ? this.settings.customProfiles.find((c) => c.id === this.settings.activeCustomProfileId)
+        : undefined);
+
     let base: {
       targetPowerPlan: 'high' | 'ultimate';
       timerResolutionMs: TimerResolutionMs;
       gamePriority: GamePriority;
       cpuBoostMode: CpuBoostMode;
       maxProcessorState: number;
+      gpuPowerLimitW: number | null;
+      refreshRateHz: number | null;
+      hdrMode: HdrMode;
+      autoShowOverlay: boolean;
     };
 
-    if (preset === 'competitive') {
+    if (customProfile) {
+      base = {
+        targetPowerPlan: customProfile.targetPowerPlan,
+        timerResolutionMs: customProfile.timerResolutionMs,
+        gamePriority: customProfile.gamePriority,
+        cpuBoostMode: customProfile.cpuBoostMode,
+        maxProcessorState: customProfile.maxProcessorState,
+        gpuPowerLimitW:
+          customProfile.gpuPowerLimitW !== undefined
+            ? customProfile.gpuPowerLimitW
+            : this.settings.gpuPowerLimitW,
+        refreshRateHz:
+          customProfile.refreshRateHz && customProfile.refreshRateHz > 0
+            ? customProfile.refreshRateHz
+            : null,
+        hdrMode: customProfile.hdrMode ?? this.settings.hdrModeOnEngage,
+        autoShowOverlay: Boolean(customProfile.autoShowOverlay)
+      };
+    } else if (preset === 'competitive') {
       base = {
         targetPowerPlan: 'ultimate',
         timerResolutionMs: 0.5,
         gamePriority: 'High',
         cpuBoostMode: 'aggressive',
-        maxProcessorState: 100
+        maxProcessorState: 100,
+        gpuPowerLimitW: this.settings.gpuPowerLimitW,
+        refreshRateHz: null,
+        hdrMode: this.settings.hdrModeOnEngage,
+        autoShowOverlay: false
       };
     } else if (preset === 'thermal_cool') {
       base = {
@@ -734,7 +969,11 @@ export class SessionManager {
         timerResolutionMs: 1,
         gamePriority: 'AboveNormal',
         cpuBoostMode: 'efficient_aggressive',
-        maxProcessorState: 99
+        maxProcessorState: 99,
+        gpuPowerLimitW: this.settings.gpuPowerLimitW,
+        refreshRateHz: null,
+        hdrMode: this.settings.hdrModeOnEngage,
+        autoShowOverlay: false
       };
     } else {
       base = {
@@ -742,13 +981,20 @@ export class SessionManager {
         timerResolutionMs: this.settings.timerResolutionMs,
         gamePriority: this.settings.gamePriority,
         cpuBoostMode: this.settings.cpuBoostMode,
-        maxProcessorState: this.settings.maxProcessorState
+        maxProcessorState: this.settings.maxProcessorState,
+        gpuPowerLimitW: this.settings.gpuPowerLimitW,
+        refreshRateHz: null,
+        hdrMode: this.settings.hdrModeOnEngage,
+        autoShowOverlay: false
       };
     }
 
     return {
       preset,
-      ...base,
+      targetPowerPlan: base.targetPowerPlan,
+      gamePriority: base.gamePriority,
+      cpuBoostMode: base.cpuBoostMode,
+      maxProcessorState: base.maxProcessorState,
       timerResolutionMs:
         profile?.timerResolutionMs !== undefined && profile.timerResolutionMs !== null
           ? profile.timerResolutionMs
@@ -756,14 +1002,21 @@ export class SessionManager {
       gpuPowerLimitW:
         profile?.gpuPowerLimitW !== undefined
           ? profile.gpuPowerLimitW
-          : this.settings.gpuPowerLimitW,
+          : base.gpuPowerLimitW,
       refreshRateHz:
-        profile?.refreshRateHz && profile.refreshRateHz > 0 ? profile.refreshRateHz : null,
+        profile?.refreshRateHz && profile.refreshRateHz > 0
+          ? profile.refreshRateHz
+          : base.refreshRateHz,
+      resolution:
+        profile?.resolution && profile.resolution.width >= 800 && profile.resolution.height >= 600
+          ? { width: profile.resolution.width, height: profile.resolution.height }
+          : null,
+      hdrMode: profile?.hdrMode && profile.hdrMode !== 'keep' ? profile.hdrMode : base.hdrMode,
       audioDeviceId:
         profile?.audioDeviceId !== undefined
           ? profile.audioDeviceId
           : this.settings.gamingAudioDeviceId,
-      autoShowOverlay: Boolean(profile?.autoShowOverlay),
+      autoShowOverlay: profile?.autoShowOverlay !== undefined ? Boolean(profile.autoShowOverlay) : base.autoShowOverlay,
       extraSuspendApps: Array.isArray(profile?.extraSuspendApps)
         ? profile.extraSuspendApps.filter((x) => typeof x === 'string' && x.trim().length > 0).map((x) => x.trim())
         : []
@@ -772,6 +1025,44 @@ export class SessionManager {
 
   public recordTelemetrySample(sample: TelemetrySnapshot): void {
     const now = Date.now();
+
+    if (this.benchmark.running && this.benchMetrics) {
+      this.benchMetrics.cpuSum += sample.cpuUsagePercent;
+      this.benchMetrics.cpuSamples++;
+      if (sample.cpuUsagePercent > this.benchMetrics.peakCpuPercent) {
+        this.benchMetrics.peakCpuPercent = sample.cpuUsagePercent;
+      }
+      if (sample.ramPercent > this.benchMetrics.peakRamPercent) {
+        this.benchMetrics.peakRamPercent = sample.ramPercent;
+      }
+      if (sample.gpu?.available && sample.gpu.tempC !== null) {
+        if (this.benchMetrics.peakGpuTempC === null || sample.gpu.tempC > this.benchMetrics.peakGpuTempC) {
+          this.benchMetrics.peakGpuTempC = sample.gpu.tempC;
+        }
+      }
+      if (sample.gpu?.available && sample.gpu.thermalThrottling) {
+        this.benchMetrics.throttleEvents++;
+      }
+      if (sample.fps?.available && sample.fps.fps !== null) {
+        this.benchMetrics.fpsSamples.push(sample.fps.fps);
+        if (sample.fps.low1PercentFps !== null) {
+          this.benchMetrics.low1Samples.push(sample.fps.low1PercentFps);
+        }
+      }
+      if (
+        this.benchMetrics.timeline.length < 60 &&
+        (this.benchMetrics.timeline.length === 0 || now - this.benchMetrics.lastTimelineAtMs >= 2000)
+      ) {
+        this.benchMetrics.lastTimelineAtMs = now;
+        this.benchMetrics.timeline.push({
+          tSec: Math.round((now - this.benchMetrics.startedAtMs) / 1000),
+          cpu: Math.round(sample.cpuUsagePercent),
+          gpuTemp: sample.gpu?.available && sample.gpu.tempC !== null ? Math.round(sample.gpu.tempC) : null,
+          watts: sample.gpu?.available && sample.gpu.powerDrawW !== null ? Math.round(sample.gpu.powerDrawW) : null,
+          fps: sample.fps?.available && sample.fps.fps !== null ? Math.round(sample.fps.fps) : null
+        });
+      }
+    }
 
     if (this.isGamingModeActive() && this.metrics) {
       this.metrics.cpuSum += sample.cpuUsagePercent;
@@ -916,6 +1207,14 @@ export class SessionManager {
 
       const defaultAudio = this.audioDevices.find((d) => d.isDefault);
       const currentHz = this.getDisplayRefreshHz();
+      const [currentMode, currentHdr] = await Promise.all([
+        !this.onBattery && effective.resolution && this.adapter.getCurrentDisplayMode
+          ? this.adapter.getCurrentDisplayMode()
+          : Promise.resolve(null),
+        effective.hdrMode !== 'keep' && this.adapter.getHdrEnabled
+          ? this.adapter.getHdrEnabled()
+          : Promise.resolve(null)
+      ]);
 
       const snapshot: SessionSnapshot = {
         active: true,
@@ -939,10 +1238,18 @@ export class SessionManager {
           !skipPowerBoost && this.settings.wifiMaxPerfOnEngage ? wifiPowerMode : null,
         originalRefreshHz:
           !this.onBattery &&
-          (effective.refreshRateHz !== null || this.settings.autoRefreshRateEnabled) &&
-          currentHz
-            ? currentHz
+          (effective.resolution !== null ||
+            effective.refreshRateHz !== null ||
+            this.settings.autoRefreshRateEnabled) &&
+          (currentMode?.refreshHz || currentHz)
+            ? currentMode?.refreshHz ?? currentHz ?? null
             : null,
+        originalResolution:
+          !this.onBattery && effective.resolution && currentMode
+            ? { width: currentMode.width, height: currentMode.height }
+            : null,
+        originalHdrEnabled:
+          effective.hdrMode !== 'keep' && typeof currentHdr === 'boolean' ? currentHdr : null,
         originalAudioDeviceId:
           effective.audioDeviceId && defaultAudio
             ? defaultAudio.id
@@ -958,6 +1265,7 @@ export class SessionManager {
         closedProcesses: [],
         suspendedProcesses: [],
         affinityAdjustedProcesses: [],
+        priorityAdjustedProcesses: [],
         appliedDscpPolicies: [],
         ramFreedMB: 0,
         timerResolutionActiveMs: 0,
@@ -1074,9 +1382,23 @@ export class SessionManager {
         );
       }
 
-      // 3. Display Refresh Rate (per-game override or auto-max)
+      // 3. Display Resolution & Refresh Rate (per-game override or auto-max)
       if (!this.onBattery) {
-        if (effective.refreshRateHz !== null) {
+        if (effective.resolution && this.adapter.setDisplayMode) {
+          const targetHz = effective.refreshRateHz ?? currentMode?.refreshHz ?? currentHz ?? null;
+          const ok = await this.adapter.setDisplayMode(
+            effective.resolution.width,
+            effective.resolution.height,
+            targetHz
+          );
+          this.addLog(
+            ok ? 'success' : 'warn',
+            'tweaks',
+            ok
+              ? `Switched display to ${effective.resolution.width}×${effective.resolution.height}${targetHz ? ` @ ${targetHz} Hz` : ''}.`
+              : `Could not switch display to ${effective.resolution.width}×${effective.resolution.height}.`
+          );
+        } else if (effective.refreshRateHz !== null) {
           if (!currentHz || Math.round(currentHz) !== effective.refreshRateHz) {
             const ok = await this.adapter.setDisplayRefreshRate(effective.refreshRateHz);
             this.addLog(
@@ -1101,6 +1423,18 @@ export class SessionManager {
             );
           }
         }
+      }
+
+      // 3b. HDR mode override
+      if (effective.hdrMode !== 'keep' && this.adapter.setHdrEnabled) {
+        const wantHdr = effective.hdrMode === 'on';
+        const ok = await this.adapter.setHdrEnabled(wantHdr);
+        if (ok) this.hdrEnabled = wantHdr;
+        this.addLog(
+          ok ? 'success' : 'warn',
+          'tweaks',
+          ok ? `Set Windows HDR ${wantHdr ? 'ON' : 'OFF'}.` : 'Could not change Windows HDR state.'
+        );
       }
 
       // 4. Audio Device Switch
@@ -1293,6 +1627,28 @@ export class SessionManager {
         }
       }
 
+      // 13b. Persistent per-process priority/affinity rules
+      if (this.settings.processRules.length > 0) {
+        for (const rule of this.settings.processRules) {
+          if (processService.isProcessProtected(rule.exeName, this.settings.safelist)) continue;
+          if (rule.priority !== 'Normal') {
+            const ok = await this.adapter.setGameProcessPriority(rule.exeName, rule.priority);
+            if (ok) {
+              snapshot.priorityAdjustedProcesses = snapshot.priorityAdjustedProcesses || [];
+              if (!snapshot.priorityAdjustedProcesses.includes(rule.exeName)) {
+                snapshot.priorityAdjustedProcesses.push(rule.exeName);
+              }
+            }
+          }
+          if (rule.affinity !== 'all') {
+            const ok = await this.adapter.setProcessAffinity(rule.exeName, rule.affinity);
+            if (ok && !snapshot.affinityAdjustedProcesses.includes(rule.exeName)) {
+              snapshot.affinityAdjustedProcesses.push(rule.exeName);
+            }
+          }
+        }
+      }
+
       // 14. Apply Windows DSCP 46 game packet priority policies (Admin required)
       if (this.settings.enableWindowsDscpQos && this.isAdmin) {
         const exeList = Array.from(
@@ -1368,10 +1724,15 @@ export class SessionManager {
         );
       }
 
-      // 3. Reset CPU affinity
+      // 3. Reset CPU affinity & per-process priorities
       if (Array.isArray(snap.affinityAdjustedProcesses)) {
         for (const exe of snap.affinityAdjustedProcesses) {
           await this.adapter.setProcessAffinity(exe, 'all');
+        }
+      }
+      if (Array.isArray(snap.priorityAdjustedProcesses)) {
+        for (const exe of snap.priorityAdjustedProcesses) {
+          await this.adapter.setGameProcessPriority(exe, 'Normal');
         }
       }
 
@@ -1437,8 +1798,21 @@ export class SessionManager {
         await this.adapter.setGameDvrEnabled(snap.originalGameDvr);
       }
 
-      // 5. Restore display refresh rate
-      if (snap.originalRefreshHz && snap.originalRefreshHz > 0) {
+      // 5. Restore display resolution & refresh rate
+      if (snap.originalResolution && this.adapter.setDisplayMode) {
+        const ok = await this.adapter.setDisplayMode(
+          snap.originalResolution.width,
+          snap.originalResolution.height,
+          snap.originalRefreshHz ?? null
+        );
+        this.addLog(
+          ok ? 'success' : 'warn',
+          'tweaks',
+          ok
+            ? `Restored display mode to ${snap.originalResolution.width}×${snap.originalResolution.height}${snap.originalRefreshHz ? ` @ ${snap.originalRefreshHz} Hz` : ''}.`
+            : 'Could not restore original display resolution.'
+        );
+      } else if (snap.originalRefreshHz && snap.originalRefreshHz > 0) {
         const ok = await this.adapter.setDisplayRefreshRate(snap.originalRefreshHz);
         this.addLog(
           ok ? 'success' : 'warn',
@@ -1446,6 +1820,23 @@ export class SessionManager {
           ok
             ? `Restored display refresh rate to ${snap.originalRefreshHz} Hz.`
             : `Could not restore refresh rate (${snap.originalRefreshHz} Hz).`
+        );
+      }
+
+      // 5b. Restore HDR state
+      if (
+        snap.originalHdrEnabled !== null &&
+        snap.originalHdrEnabled !== undefined &&
+        this.adapter.setHdrEnabled
+      ) {
+        const ok = await this.adapter.setHdrEnabled(snap.originalHdrEnabled);
+        if (ok) this.hdrEnabled = snap.originalHdrEnabled;
+        this.addLog(
+          ok ? 'success' : 'warn',
+          'tweaks',
+          ok
+            ? `Restored Windows HDR ${snap.originalHdrEnabled ? 'ON' : 'OFF'}.`
+            : 'Could not restore Windows HDR state.'
         );
       }
 

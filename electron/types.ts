@@ -23,8 +23,66 @@ export interface FpsTelemetry {
   available: boolean;
   fps: number | null;
   low1PercentFps: number | null;
+  low01PercentFps?: number | null;
   frametimeMs: number | null;
+  stutterCount?: number;
   processName: string | null;
+}
+
+export interface BenchmarkState {
+  running: boolean;
+  startedAt: string | null;
+  durationSec: number;
+  elapsedSec: number;
+  label: string | null;
+}
+
+export interface DisplayResolution {
+  width: number;
+  height: number;
+}
+
+export interface DisplayModeInfo {
+  width: number;
+  height: number;
+  maxHz: number;
+}
+
+export type HdrMode = 'keep' | 'on' | 'off';
+export type ProcessPriorityLevel = 'Idle' | 'BelowNormal' | 'Normal' | 'AboveNormal' | 'High';
+
+export interface ProcessRule {
+  exeName: string;
+  priority: ProcessPriorityLevel;
+  affinity: 'all' | 'pcores' | 'ecores';
+}
+
+export interface CustomProfile {
+  id: string;
+  name: string;
+  targetPowerPlan: 'high' | 'ultimate';
+  timerResolutionMs: TimerResolutionMs;
+  gamePriority: GamePriority;
+  cpuBoostMode: CpuBoostMode;
+  maxProcessorState: number;
+  gpuPowerLimitW?: number | null;
+  refreshRateHz?: number | null;
+  hdrMode?: HdrMode;
+  autoShowOverlay?: boolean;
+}
+
+export interface CacheCategoryInfo {
+  id: string;
+  label: string;
+  description: string;
+  fileCount: number;
+  sizeMB: number;
+}
+
+export interface CacheCleanReport {
+  filesDeleted: number;
+  freedMB: number;
+  cleanedCategories: string[];
 }
 
 export interface NetworkBurstResult {
@@ -58,8 +116,11 @@ export interface GpuPowerLimits {
 export interface GameProfile {
   exeName: string;
   preset: GameProfilePreset;
+  customProfileId?: string | null;
   gpuPowerLimitW?: number | null;
   refreshRateHz?: number | null;
+  resolution?: DisplayResolution | null;
+  hdrMode?: HdrMode;
   audioDeviceId?: string | null;
   timerResolutionMs?: TimerResolutionMs | null;
   autoShowOverlay?: boolean;
@@ -186,6 +247,9 @@ export interface SessionSummary {
   standbyPurges: number;
   avgFps: number | null;
   low1PercentFps: number | null;
+  low01PercentFps?: number | null;
+  stutterCount?: number;
+  isBenchmark?: boolean;
   throttleEvents?: number;
   appliedProfilePreset?: GameProfilePreset | null;
   timeline?: SessionTimelinePoint[];
@@ -310,6 +374,15 @@ export interface AppSettings {
   bootIntroEnabled: boolean;
   favoriteGames: string[];
   hiddenGames: string[];
+  // v8.0
+  hdrModeOnEngage: HdrMode;
+  customProfiles: CustomProfile[];
+  activeCustomProfileId: string | null;
+  processRules: ProcessRule[];
+  cacheAutoCleanDays: 0 | 7 | 14 | 30;
+  lastCacheCleanAt: string | null;
+  syncFolderPath: string | null;
+  autoSyncOnChange: boolean;
 }
 
 export interface GameModeRegistryState {
@@ -331,6 +404,8 @@ export interface SessionSnapshot {
   originalMaxProcessorState: number | null;
   originalWifiPowerMode: number | null;
   originalRefreshHz: number | null;
+  originalResolution?: DisplayResolution | null;
+  originalHdrEnabled?: boolean | null;
   originalAudioDeviceId: string | null;
   originalGameDvr: number | null;
   originalCoolingPolicy: number | null;
@@ -339,6 +414,7 @@ export interface SessionSnapshot {
   closedProcesses: string[];
   suspendedProcesses: string[];
   affinityAdjustedProcesses: string[];
+  priorityAdjustedProcesses?: string[];
   appliedDscpPolicies: string[];
   ramFreedMB: number;
   timerResolutionActiveMs: TimerResolutionMs;
@@ -372,6 +448,9 @@ export interface AppState {
   services: ServiceStatus[];
   activeDetectedGames: string[];
   supportedRefreshRates: number[];
+  supportedDisplayModes: DisplayModeInfo[];
+  hdrEnabled: boolean | null;
+  benchmark: BenchmarkState;
   audioDevices: AudioDeviceInfo[];
   healthAudit: SystemHealthAudit | null;
   batteryHealth: BatteryHealthInfo | null;
@@ -462,6 +541,20 @@ export interface GameModeApi {
     assetName: string
   ) => Promise<{ ok: boolean; message: string; path?: string }>;
   openExternalUrl: (url: string) => Promise<{ ok: boolean; message?: string }>;
+  // v8.0
+  startBenchmark: (durationSec?: number, label?: string) => Promise<BenchmarkState>;
+  stopBenchmark: () => Promise<SessionSummary | null>;
+  setDisplayMode: (
+    width: number,
+    height: number,
+    refreshHz?: number | null
+  ) => Promise<boolean>;
+  setHdrEnabled: (enabled: boolean) => Promise<boolean>;
+  scanCacheCategories: () => Promise<CacheCategoryInfo[]>;
+  cleanCacheCategories: (categoryIds: string[]) => Promise<CacheCleanReport>;
+  pickSyncFolder: () => Promise<{ ok: boolean; path?: string }>;
+  syncPushProfile: () => Promise<{ ok: boolean; message: string; path?: string }>;
+  syncPullProfile: () => Promise<{ ok: boolean; message: string; state?: AppState }>;
   windowSetFullScreen: (fullScreen: boolean) => void;
   windowMinimize: () => void;
   windowMaximize: () => void;

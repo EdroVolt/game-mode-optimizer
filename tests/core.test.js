@@ -33,6 +33,16 @@ const {
   parseLatestReleasePayload
 } = require('../dist-electron/services/updater.js');
 const { computeFpsStats } = require('../dist-electron/services/fpsMonitor.js');
+const {
+  scanCacheDirectoryStats,
+  cleanCacheCategories,
+  shouldRunScheduledCleanup
+} = require('../dist-electron/services/cacheCleaner.js');
+const {
+  buildPortableBundle,
+  mergePortableBundle
+} = require('../dist-electron/services/portableSync.js');
+const { parseDisplayModesCsv } = require('../dist-electron/services/win32Helper.js');
 const { computeBurstStats } = require('../dist-electron/services/network.js');
 const {
   calculateHalfSpeedCaps,
@@ -119,14 +129,26 @@ test('parseNvidiaSmiCsv parses 9-field extended telemetry with throttle flags an
   assert.equal(basic.thermalThrottling, false);
 });
 
-test('computeFpsStats computes avg FPS, 1% low FPS, and frametime cleanly', () => {
+test('computeFpsStats computes avg FPS, 1% low, 0.1% low, frametime, and stutters cleanly', () => {
   const samples = [...Array(99).fill(10), 25]; // 99 frames @10ms (100fps), 1 spike @25ms (40fps)
   const stats = computeFpsStats(samples);
   assert.equal(stats.frametimeMs, 10.2);
   assert.equal(stats.fps, 98.5);
   assert.equal(stats.low1PercentFps, 40);
+  assert.equal(stats.low01PercentFps, 40);
+  assert.equal(stats.stutterCount, 0);
 
-  assert.deepEqual(computeFpsStats([]), { fps: null, low1PercentFps: null, frametimeMs: null });
+  const spiky = [...Array(99).fill(10), 50];
+  const spikyStats = computeFpsStats(spiky);
+  assert.equal(spikyStats.stutterCount, 1);
+
+  assert.deepEqual(computeFpsStats([]), {
+    fps: null,
+    low1PercentFps: null,
+    low01PercentFps: null,
+    frametimeMs: null,
+    stutterCount: 0
+  });
 });
 
 test('computeBurstStats calculates min/avg/p99/max/jitter/loss and grade', () => {
@@ -824,6 +846,167 @@ test('SessionManager v7.0 applies per-game overrides, autoShowOverlay, and recor
     const restored = await manager.restoreSession('auto');
     assert.equal(restored.gamingModeActive, false);
     assert.equal(restored.sessionHistory[0].appliedProfilePreset, 'competitive');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('parseDisplayModesCsv deduplicates, filters, and sorts display modes descending', () => {
+  const raw = [
+    '800,600,60',
+    '1920,1080,60',
+    '1920,1080,165',
+    '2560,1440,144',
+    '1920,1080,120',
+    'bad,line'
+  ].join('\r\n');
+  assert.deepEqual(parseDisplayModesCsv(raw), [
+    { width: 2560, height: 1440, maxHz: 144 },
+    { width: 1920, height: 1080, maxHz: 165 }
+  ]);
+});
+
+test('cacheCleaner scans stats, cleans selected categories, and evaluates schedule', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gm-cache-test-'));
+  try {
+    const dirA = path.join(tmpDir, 'a');
+    const dirB = path.join(tmpDir, 'b');
+    fs.mkdirSync(dirA, { recursive: true });
+    fs.mkdirSync(dirB, { recursive: true });
+    fs.writeFileSync(path.join(dirA, 'one.bin'), Buffer.alloc(1024));
+    fs.writeFileSync(path.join(dirB, 'two.bin'), Buffer.alloc(2048));
+
+    const statsA = scanCacheDirectoryStats(dirA);
+    assert.equal(statsA.fileCount, 1);
+    assert.equal(statsA.sizeBytes, 1024);
+
+    const specs = [
+      { id: 'catA', label: 'A', description: 'A', dirs: [dirA] },
+      { id: 'catB', label: 'B', description: 'B', dirs: [dirB] }
+    ];
+    const report = cleanCacheCategories(['catA'], specs);
+    assert.equal(report.filesDeleted, 1);
+    assert.deepEqual(report.cleanedCategories, ['catA']);
+    assert.equal(fs.existsSync(path.join(dirA, 'one.bin')), false);
+    assert.equal(fs.existsSync(path.join(dirB, 'two.bin')), true);
+
+    assert.equal(shouldRunScheduledCleanup(0, null, 1_000_000), false);
+    assert.equal(shouldRunScheduledCleanup(7, null, 1_000_000), true);
+    const now = Date.parse('2026-12-28T00:00:00Z');
+    assert.equal(shouldRunScheduledCleanup(7, '2026-12-25T00:00:00Z', now), false);
+    assert.equal(shouldRunScheduledCleanup(7, '2026-12-20T00:00:00Z', now), true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('portableSync strips machine-local keys and merges safely', () => {
+  const source = {
+    ...DEFAULT_SETTINGS,
+    accentTheme: 'crimson',
+    favoriteGames: ['cs2.exe'],
+    presentMonPath: 'C:\\machineA\\PresentMon.exe',
+    syncFolderPath: 'C:\\machineA\\Sync',
+    gamingAudioDeviceId: 'device-A'
+  };
+  const bundle = buildPortableBundle(source, '8.0.0');
+  assert.equal(bundle.schemaVersion, 1);
+  assert.equal(bundle.settings.presentMonPath, undefined);
+  assert.equal(bundle.settings.syncFolderPath, undefined);
+  assert.equal(bundle.settings.gamingAudioDeviceId, undefined);
+  assert.equal(bundle.settings.accentTheme, 'crimson');
+
+  const dest = {
+    ...DEFAULT_SETTINGS,
+    presentMonPath: 'D:\\machineB\\PresentMon.exe',
+    syncFolderPath: 'D:\\machineB\\Sync',
+    gamingAudioDeviceId: 'device-B'
+  };
+  const patch = mergePortableBundle(dest, bundle);
+  assert.equal(patch.accentTheme, 'crimson');
+  assert.deepEqual(patch.favoriteGames, ['cs2.exe']);
+  assert.equal(patch.presentMonPath, 'D:\\machineB\\PresentMon.exe');
+  assert.equal(patch.syncFolderPath, 'D:\\machineB\\Sync');
+  assert.equal(patch.gamingAudioDeviceId, 'device-B');
+  assert.equal(mergePortableBundle(dest, { bad: true }), null);
+});
+
+test('SessionManager v8.0 supports custom profiles, process rules, resolution/HDR restore, and benchmarks', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gm-v80-test-'));
+  try {
+    const mockState = makeBaseMockState();
+    let curMode = { width: 1920, height: 1080, refreshHz: 165 };
+    let hdr = false;
+    const baseAdapter = createMockAdapter(mockState);
+    const manager = new SessionManager(tmpDir, {
+      adapter: {
+        ...baseAdapter,
+        getCurrentDisplayMode: async () => ({ ...curMode }),
+        setDisplayMode: async (w, h, hz) => {
+          curMode = { width: w, height: h, refreshHz: hz ?? curMode.refreshHz };
+          mockState.calls.push(`setDisplayMode:${w}x${h}@${hz ?? 'keep'}`);
+          return true;
+        },
+        getHdrEnabled: async () => hdr,
+        setHdrEnabled: async (en) => {
+          hdr = en;
+          mockState.calls.push(`setHdr:${en}`);
+          return true;
+        }
+      },
+      getDisplayRefreshHz: () => curMode.refreshHz
+    });
+    await manager.init();
+
+    manager.updateSettings({
+      customProfiles: [
+        {
+          id: 'lan-pro',
+          name: 'LAN Pro',
+          targetPowerPlan: 'ultimate',
+          timerResolutionMs: 0.5,
+          gamePriority: 'High',
+          cpuBoostMode: 'aggressive',
+          maxProcessorState: 100,
+          gpuPowerLimitW: 60,
+          refreshRateHz: 144,
+          hdrMode: 'on',
+          autoShowOverlay: false
+        }
+      ],
+      activeCustomProfileId: 'lan-pro',
+      processRules: [
+        { exeName: 'Discord.exe', priority: 'BelowNormal', affinity: 'ecores' }
+      ],
+      gameProfiles: [
+        {
+          exeName: 'cs2.exe',
+          preset: 'default',
+          resolution: { width: 1280, height: 960 }
+        }
+      ]
+    });
+
+    const engaged = await manager.engageGamingMode('auto', 'cs2.exe');
+    assert.equal(engaged.gamingModeActive, true);
+    assert.ok(mockState.calls.includes('setDisplayMode:1280x960@144'));
+    assert.ok(mockState.calls.includes('setHdr:true'));
+    assert.ok(mockState.calls.includes('setPriority:Discord.exe:BelowNormal'));
+    assert.ok(mockState.calls.includes('setAffinity:Discord.exe:ecores'));
+
+    const restored = await manager.restoreSession('auto');
+    assert.equal(restored.gamingModeActive, false);
+    assert.ok(mockState.calls.includes('setDisplayMode:1920x1080@165'));
+    assert.ok(mockState.calls.includes('setHdr:false'));
+    assert.ok(mockState.calls.includes('setPriority:Discord.exe:Normal'));
+
+    const bState = manager.startBenchmark(30, 'cs2.exe');
+    assert.equal(bState.running, true);
+    const summary = manager.finishBenchmark([...Array(99).fill(10), 50]);
+    assert.equal(summary.isBenchmark, true);
+    assert.equal(summary.stutterCount, 1);
+    assert.equal(summary.low01PercentFps, 20);
+    assert.equal(manager.getState().benchmark.running, false);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

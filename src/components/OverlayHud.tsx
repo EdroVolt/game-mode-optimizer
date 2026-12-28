@@ -25,7 +25,7 @@ export const OverlayHud: React.FC = () => {
     const unsubTelemetry = window.gameModeApi.onTelemetry((snap) => {
       setTelemetry(snap);
       const val = snap.fps?.available && snap.fps.fps !== null ? snap.fps.fps : snap.cpuUsagePercent;
-      setFpsHistory((prev) => [...prev.slice(-23), val]);
+      setFpsHistory((prev) => [...prev.slice(-35), val]);
     });
     const clockTimer = setInterval(() => {
       setClockText(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
@@ -50,7 +50,20 @@ export const OverlayHud: React.FC = () => {
   const net = telemetry?.network;
   const fps = telemetry?.fps;
   const hasFps = Boolean(fps?.available && fps.fps !== null);
+  const bench = appState?.benchmark;
   const maxSample = Math.max(hasFps ? 165 : 100, ...fpsHistory, 1);
+  const avgSample = fpsHistory.length > 0 ? fpsHistory.reduce((a, b) => a + b, 0) / fpsHistory.length : 0;
+  const graphW = 112;
+  const graphH = 18;
+  const graphLine = fpsHistory
+    .map((val, idx) => {
+      const x = (idx / Math.max(1, fpsHistory.length - 1)) * graphW;
+      const y = graphH - 1 - (Math.min(maxSample, Math.max(0, val)) / maxSample) * (graphH - 3);
+      return `${idx === 0 ? 'M' : 'L'} ${x.toFixed(1)} ${y.toFixed(1)}`;
+    })
+    .join(' ');
+  const graphArea = graphLine ? `${graphLine} L ${graphW} ${graphH} L 0 ${graphH} Z` : '';
+  const latestStutter = Boolean(hasFps && fps?.stutterCount && fps.stutterCount > 0);
 
   return (
     <div className={`h-screen w-screen flex items-center justify-center bg-transparent select-none overflow-hidden ${unlocked ? 'app-drag' : 'pointer-events-none'}`}>
@@ -65,6 +78,11 @@ export const OverlayHud: React.FC = () => {
             className="h-1.5 w-1.5 rounded-full shrink-0"
             style={{ backgroundColor: active ? '#22c55e' : '#71717a' }}
           />
+          {bench?.running && (
+            <span className="rounded bg-amber-500/20 border border-amber-400/35 px-1.5 py-0.5 text-[9px] font-semibold text-amber-300 animate-pulse">
+              BENCH {bench.elapsedSec}/{bench.durationSec}s
+            </span>
+          )}
           {m.fps && hasFps && (
             <span className="font-display text-[14px] font-bold text-zinc-100 leading-none">
               {Math.round(fps!.fps!)} <span className="font-mono text-[10px] text-zinc-400 font-normal">FPS</span>
@@ -110,6 +128,12 @@ export const OverlayHud: React.FC = () => {
         {(detailed || unlocked) && (
           <div className="mt-1.5 w-full flex items-center justify-between gap-3 text-[10px] text-zinc-400">
             <div className="flex items-center gap-3">
+              {detailed && m.fps && hasFps && fps?.low1PercentFps != null && (
+                <span>1% <strong className="text-zinc-200">{Math.round(fps.low1PercentFps)}</strong></span>
+              )}
+              {detailed && m.fps && hasFps && fps?.frametimeMs != null && (
+                <span className={latestStutter ? 'text-amber-300' : ''}>{fps.frametimeMs.toFixed(1)}ms</span>
+              )}
               {detailed && m.vram && gpu?.available && gpu.vramUsedMB !== null && gpu.vramTotalMB !== null && (
                 <span>VRAM {(gpu.vramUsedMB / 1024).toFixed(1)}/{(gpu.vramTotalMB / 1024).toFixed(1)} GB</span>
               )}
@@ -117,22 +141,21 @@ export const OverlayHud: React.FC = () => {
               {unlocked && <span className="text-white font-medium">Drag to position · Lock in Settings</span>}
             </div>
             {detailed && fpsHistory.length >= 2 && (
-              <svg width="84" height="16" viewBox="0 0 84 16" className="shrink-0" aria-hidden="true">
+              <svg width={graphW} height={graphH} viewBox={`0 0 ${graphW} ${graphH}`} className="shrink-0" aria-hidden="true">
+                <path d={graphArea} fill={hasFps ? '#22c55e' : '#38bdf8'} opacity="0.18" />
+                <path
+                  d={graphLine}
+                  fill="none"
+                  stroke={latestStutter ? '#f59e0b' : hasFps ? '#22c55e' : '#38bdf8'}
+                  strokeWidth="1.4"
+                  strokeLinejoin="round"
+                />
                 {fpsHistory.map((val, idx) => {
-                  const h = Math.max(2, Math.round((Math.min(maxSample, Math.max(0, val)) / maxSample) * 14));
-                  const x = Math.round((idx / 23) * 80);
-                  return (
-                    <rect
-                      key={idx}
-                      x={x}
-                      y={16 - h}
-                      width="2.4"
-                      height={h}
-                      rx="0.8"
-                      fill={hasFps ? '#22c55e' : '#38bdf8'}
-                      opacity={0.4 + (idx / Math.max(1, fpsHistory.length - 1)) * 0.6}
-                    />
-                  );
+                  const isDip = hasFps && avgSample > 0 && val < avgSample * 0.55;
+                  if (!isDip) return null;
+                  const x = (idx / Math.max(1, fpsHistory.length - 1)) * graphW;
+                  const y = graphH - 1 - (Math.min(maxSample, Math.max(0, val)) / maxSample) * (graphH - 3);
+                  return <circle key={idx} cx={x} cy={y} r="1.8" fill="#ef4444" />;
                 })}
               </svg>
             )}
