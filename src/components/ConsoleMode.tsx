@@ -1614,9 +1614,9 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
               </aside>
             </div>
 
-            <div className="space-y-2">
+            <div>
             {/* Library Filter Pills */}
-            <div className="flex items-center gap-2 -mb-3">
+            <div className="relative z-10 flex items-center gap-2">
               {(
                 [
                   { id: 'all', label: 'All Games' },
@@ -1646,8 +1646,8 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
             </div>
 
             {/* Free-Floating Poster Cover Rail — spatial depth wave */}
-            <div className="cinema-enter-rail -mx-3">
-              <div className="flex items-end gap-6 overflow-x-auto pt-8 pb-6 px-3 no-scrollbar">
+            <div className="cinema-enter-rail -mx-6">
+              <div className="flex items-end gap-6 overflow-x-auto pt-16 pb-6 px-6 no-scrollbar">
                 {library.map((game, idx) => {
                   const selected = idx === selectedGameIdx;
                   const dist = Math.abs(idx - selectedGameIdx);
