@@ -50,8 +50,15 @@ const STOP_WORDS = new Set([
 const memoryCache = new Map<string, Record<string, GameArtworkAssets>>();
 const inflightLookups = new Map<string, Promise<GameArtworkAssets>>();
 
+const CACHE_VERSION = 2;
+const MIN_VALID_IMAGE_BYTES = 8192;
+
 function getCacheFile(dataDir: string): string {
   return path.join(dataDir, 'artwork-cache.json');
+}
+
+function getVersionFile(dataDir: string): string {
+  return path.join(dataDir, 'artwork-cache-version.json');
 }
 
 function loadDiskCache(dataDir: string): Record<string, GameArtworkAssets> {
@@ -59,9 +66,14 @@ function loadDiskCache(dataDir: string): Record<string, GameArtworkAssets> {
   if (cached) return cached;
 
   const file = getCacheFile(dataDir);
+  const verFile = getVersionFile(dataDir);
   let loaded: Record<string, GameArtworkAssets> = {};
   try {
-    if (fs.existsSync(file)) {
+    const versionOk =
+      fs.existsSync(verFile) &&
+      (JSON.parse(fs.readFileSync(verFile, 'utf8')) as { version?: number }).version ===
+        CACHE_VERSION;
+    if (versionOk && fs.existsSync(file)) {
       const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, GameArtworkAssets>;
       if (parsed && typeof parsed === 'object') {
         loaded = parsed;
@@ -81,6 +93,7 @@ function saveDiskCache(dataDir: string, cache: Record<string, GameArtworkAssets>
     const tmp = `${file}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(cache, null, 2), 'utf8');
     fs.renameSync(tmp, file);
+    fs.writeFileSync(getVersionFile(dataDir), JSON.stringify({ version: CACHE_VERSION }), 'utf8');
   } catch {
     // Non-fatal cache write failure
   }
@@ -225,10 +238,17 @@ function urlExists(url: string, timeoutMs = 3000): Promise<boolean> {
   return new Promise((resolve) => {
     const req = https.request(
       url,
-      { method: 'HEAD', timeout: timeoutMs, headers: { 'User-Agent': 'GameModeOptimizer/6.0' } },
+      { method: 'HEAD', timeout: timeoutMs, headers: { 'User-Agent': 'GameModeOptimizer/8.0' } },
       (res) => {
         res.resume();
-        resolve((res.statusCode || 0) >= 200 && (res.statusCode || 0) < 400);
+        const status = res.statusCode || 0;
+        const contentLen = Number(res.headers['content-length'] || 0);
+        // Reject Steam's tiny solid-gray placeholder JPEGs (~1.4 KB - 4.6 KB)
+        if (contentLen > 0 && contentLen < MIN_VALID_IMAGE_BYTES) {
+          resolve(false);
+          return;
+        }
+        resolve(status >= 200 && status < 400);
       }
     );
     req.on('timeout', () => {

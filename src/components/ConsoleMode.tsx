@@ -118,7 +118,6 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
   // Dual-layer crossfade hero state & ambient accent
   const [heroCurr, setHeroCurr] = useState<string | null>(null);
   const [heroPrev, setHeroPrev] = useState<string | null>(null);
-  const [heroVisible, setHeroVisible] = useState(false);
   const [accentRgb, setAccentRgb] = useState<[number, number, number]>([56, 189, 248]);
 
   // Cinematic launch splash state
@@ -374,25 +373,18 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
   const focusedCoverUrl = focusedGame ? resolveCoverUrl(focusedGame) : null;
   const focusedLogoUrl = resolveLogoUrl(focusedGame);
 
-  // Dual-layer smooth hero crossfade
+  // Dual-layer smooth hero crossfade — pure CSS animation, zero rAF/StrictMode race
   useEffect(() => {
-    if (focusedHeroUrl === heroCurr) return;
-    if (heroFadeTimerRef.current) clearTimeout(heroFadeTimerRef.current);
-
-    setHeroPrev(heroCurr);
-    setHeroCurr(focusedHeroUrl);
-    setHeroVisible(false);
-
-    const raf = requestAnimationFrame(() => {
-      setHeroVisible(true);
+    setHeroCurr((prev) => {
+      if (prev === focusedHeroUrl) return prev;
+      if (heroFadeTimerRef.current) clearTimeout(heroFadeTimerRef.current);
+      setHeroPrev(prev);
+      heroFadeTimerRef.current = setTimeout(() => {
+        setHeroPrev(null);
+      }, 700);
+      return focusedHeroUrl;
     });
-
-    heroFadeTimerRef.current = setTimeout(() => {
-      setHeroPrev(null);
-    }, 700);
-
-    return () => cancelAnimationFrame(raf);
-  }, [focusedHeroUrl, heroCurr]);
+  }, [focusedHeroUrl]);
 
   // Dynamic dominant color extraction for ambient lighting & focus halo
   useEffect(() => {
@@ -1150,9 +1142,10 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
     const cached = artCache[key];
     if (cached?.heroUrl === url) markBroken(`${key}:heroUrl`);
     else if (cached?.coverUrl === url) markBroken(`${key}:coverUrl`);
-    if (focusedGame.appId) {
-      if (url.includes('library_hero.jpg')) markBroken(`${focusedGame.appId}:hero`);
-      else if (url.includes('header.jpg')) markBroken(`${focusedGame.appId}:header`);
+    const appId = focusedGame.appId || url.match(/\/steam\/apps\/(\d+)\//)?.[1] || null;
+    if (appId) {
+      if (url.includes('library_hero.jpg')) markBroken(`${appId}:hero`);
+      else if (url.includes('header.jpg')) markBroken(`${appId}:header`);
     }
   };
 
@@ -1162,9 +1155,10 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
     const cached = artCache[key];
     if (cached?.coverUrl === url) markBroken(`${key}:coverUrl`);
     else if (cached?.heroUrl === url) markBroken(`${key}:heroUrl`);
-    if (game.appId) {
-      if (url.includes('library_600x900')) markBroken(`${game.appId}:cover`);
-      else if (url.includes('header.jpg')) markBroken(`${game.appId}:header`);
+    const appId = game.appId || url.match(/\/steam\/apps\/(\d+)\//)?.[1] || null;
+    if (appId) {
+      if (url.includes('library_600x900')) markBroken(`${appId}:cover`);
+      else if (url.includes('header.jpg')) markBroken(`${appId}:header`);
     }
   };
 
@@ -1189,7 +1183,7 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
             src={heroPrev}
             alt=""
             className={`absolute inset-0 h-full w-full object-cover object-[50%_22%] cinema-ken-burns transition-opacity duration-700 ${
-              isLibrary ? (heroVisible ? 'opacity-0' : 'opacity-95') : 'opacity-0'
+              isLibrary ? 'opacity-0' : 'opacity-0'
             }`}
           />
         )}
@@ -1199,12 +1193,8 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
             src={heroCurr}
             alt=""
             onError={() => handleHeroImgError(heroCurr)}
-            className={`absolute inset-0 h-full w-full object-cover object-[50%_22%] transition-all duration-700 ${
-              isLibrary
-                ? heroVisible
-                  ? heroPanAnim
-                  : 'opacity-0'
-                : 'opacity-25 blur-sm cinema-ken-burns'
+            className={`absolute inset-0 h-full w-full object-cover object-[50%_22%] transition-opacity duration-700 ${
+              isLibrary ? heroPanAnim : 'opacity-25 blur-sm cinema-ken-burns'
             }`}
           />
         )}
@@ -1854,33 +1844,6 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
             onSelectSys={setSelectedSysIdx}
           />
         )}
-
-        {drawerOpen && (
-          <ControlCenterDrawer
-            telemetry={telemetry}
-            drawerActions={drawerActions}
-            drawerIdx={drawerIdx}
-            backLabel={g.back}
-            controllerConnected={controller.connected}
-            controllerGlyphs={controller.glyphs}
-            isAdmin={appState.isAdmin}
-            onSelectIdx={setDrawerIdx}
-            onClose={() => {
-              playBackTick(soundEnabled);
-              setDrawerOpen(false);
-            }}
-          />
-        )}
-
-        {launchingGame && (
-          <LaunchSplash
-            game={launchingGame}
-            heroUrl={focusedHeroUrl}
-            accentCss={accentCss}
-            checklist={launchChecklist}
-            launchStep={launchStep}
-          />
-        )}
       </main>
 
       {/* High-Contrast Floating Controller Prompt Bar */}
@@ -1920,6 +1883,33 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
           Control Center
         </span>
       </footer>
+
+      {drawerOpen && (
+        <ControlCenterDrawer
+          telemetry={telemetry}
+          drawerActions={drawerActions}
+          drawerIdx={drawerIdx}
+          backLabel={g.back}
+          controllerConnected={controller.connected}
+          controllerGlyphs={controller.glyphs}
+          isAdmin={appState.isAdmin}
+          onSelectIdx={setDrawerIdx}
+          onClose={() => {
+            playBackTick(soundEnabled);
+            setDrawerOpen(false);
+          }}
+        />
+      )}
+
+      {launchingGame && (
+        <LaunchSplash
+          game={launchingGame}
+          heroUrl={focusedHeroUrl}
+          accentCss={accentCss}
+          checklist={launchChecklist}
+          launchStep={launchStep}
+        />
+      )}
 
       {showBoot && (
         <BootIntro
