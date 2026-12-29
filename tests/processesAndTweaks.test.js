@@ -64,6 +64,15 @@ test('parsePowerPlanLine and parseServiceState parse Windows CLI output accurate
     parsePowerPlanLine('Power Scheme GUID: 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c  (High performance)'),
     { guid: '8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c', name: 'High performance', isActive: false }
   );
+  // Non-English Windows locales (German / French)
+  assert.deepEqual(
+    parsePowerPlanLine('Energieschema-GUID: 381b4222-f694-41f0-9685-ff5bb260df2e  (Ausbalanciert) *'),
+    { guid: '381b4222-f694-41f0-9685-ff5bb260df2e', name: 'Ausbalanciert', isActive: true }
+  );
+  assert.deepEqual(
+    parsePowerPlanLine('GUID du mode de gestion de l’alimentation : 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c  (Performances élevées)'),
+    { guid: '8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c', name: 'Performances élevées', isActive: false }
+  );
   assert.equal(parsePowerPlanLine('invalid line'), null);
 
   assert.equal(parseServiceState('STATE              : 4  RUNNING'), 'RUNNING');

@@ -76,8 +76,13 @@ export async function relaunchAsAdmin(execPath: string, args: string[]): Promise
 }
 
 export function parsePowerPlanLine(line: string): PowerPlanInfo | null {
-  // Example: "Power Scheme GUID: 381b4222-f694-41f0-9685-ff5bb260df2e  (Balanced) *"
-  const match = line.match(/Power Scheme GUID:\s*([0-9a-fA-F-]{36})\s+\(([^)]+)\)(\s*\*)?/i);
+  // Locale-independent: matches GUID, parenthesized plan name, and optional trailing active '*'
+  // Examples:
+  //   "Power Scheme GUID: 381b4222-f694-41f0-9685-ff5bb260df2e  (Balanced) *"
+  //   "Energieschema-GUID: 381b4222-f694-41f0-9685-ff5bb260df2e  (Ausbalanciert) *"
+  const match = line.match(
+    /([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\s+\(([^)]+)\)(\s*\*)?/
+  );
   if (!match) return null;
   return {
     guid: match[1].toLowerCase(),
@@ -330,7 +335,7 @@ export async function stopService(name: string): Promise<{ ok: boolean; reason?:
     const msg = err instanceof Error ? err.message : 'Failed to stop service';
     return {
       ok: false,
-      reason: msg.includes('5') || /access is denied/i.test(msg)
+      reason: /\b5\b|FAILED\s+5|access is denied/i.test(msg)
         ? 'Access denied (restart as Admin)'
         : msg
     };
@@ -348,7 +353,7 @@ export async function startService(name: string): Promise<{ ok: boolean; reason?
     const msg = err instanceof Error ? err.message : 'Failed to start service';
     return {
       ok: false,
-      reason: msg.includes('5') || /access is denied/i.test(msg)
+      reason: /\b5\b|FAILED\s+5|access is denied/i.test(msg)
         ? 'Access denied (restart as Admin)'
         : msg
     };
@@ -361,9 +366,14 @@ async function queryPowerAcIndex(planGuid: string, subgroup: string, setting: st
       windowsHide: true,
       timeout: 5000
     });
-    const match = stdout.match(/Current AC Power Setting Index:\s*0x([0-9a-fA-F]+)/i);
-    if (!match) return null;
-    return Number.parseInt(match[1], 16);
+    const engMatch = stdout.match(/Current AC Power Setting Index:\s*0x([0-9a-fA-F]+)/i);
+    if (engMatch) return Number.parseInt(engMatch[1], 16);
+    // Locale-independent fallback: last two 0x... values are AC and DC indices
+    const hexMatches = Array.from(stdout.matchAll(/:\s*0x([0-9a-fA-F]+)/gi));
+    if (hexMatches.length >= 2) {
+      return Number.parseInt(hexMatches[hexMatches.length - 2][1], 16);
+    }
+    return null;
   } catch {
     return null;
   }
@@ -508,14 +518,13 @@ export async function setWifiPowerMode(planGuid: string, value: number): Promise
   }
 }
 
-function deleteUnlockedFilesInDir(dir: string): { deleted: number; bytes: number } {
+async function deleteUnlockedFilesInDir(dir: string): Promise<{ deleted: number; bytes: number }> {
   let deleted = 0;
   let bytes = 0;
-  if (!fs.existsSync(dir)) return { deleted, bytes };
 
   let entries: fs.Dirent[];
   try {
-    entries = fs.readdirSync(dir, { withFileTypes: true });
+    entries = await fs.promises.readdir(dir, { withFileTypes: true });
   } catch {
     return { deleted, bytes };
   }
@@ -523,13 +532,13 @@ function deleteUnlockedFilesInDir(dir: string): { deleted: number; bytes: number
   for (const entry of entries) {
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) {
-      const sub = deleteUnlockedFilesInDir(full);
+      const sub = await deleteUnlockedFilesInDir(full);
       deleted += sub.deleted;
       bytes += sub.bytes;
     } else if (entry.isFile()) {
       try {
-        const size = fs.statSync(full).size;
-        fs.unlinkSync(full);
+        const size = (await fs.promises.stat(full)).size;
+        await fs.promises.unlink(full);
         deleted++;
         bytes += size;
       } catch {
@@ -555,7 +564,7 @@ export async function cleanShaderCaches(): Promise<ShaderCacheCleanResult> {
   let totalBytes = 0;
 
   for (const dir of cacheDirs) {
-    const res = deleteUnlockedFilesInDir(dir);
+    const res = await deleteUnlockedFilesInDir(dir);
     filesDeleted += res.deleted;
     totalBytes += res.bytes;
   }

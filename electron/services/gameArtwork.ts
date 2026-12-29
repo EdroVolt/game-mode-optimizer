@@ -260,6 +260,16 @@ async function searchSteamAppId(title: string): Promise<number | null> {
   return null;
 }
 
+async function fetchSteamHeaderImage(appId: number): Promise<string | null> {
+  const url = `https://store.steampowered.com/api/appdetails?appids=${appId}&filters=basic`;
+  const data = (await fetchJson(url, 4000)) as Record<
+    string,
+    { success?: boolean; data?: { header_image?: string } }
+  > | null;
+  const headerUrl = data?.[String(appId)]?.data?.header_image;
+  return typeof headerUrl === 'string' && headerUrl.startsWith('https://') ? headerUrl : null;
+}
+
 async function buildVerifiedSteamAssets(appId: number): Promise<GameArtworkAssets> {
   const base = `https://cdn.cloudflare.steamstatic.com/steam/apps/${appId}`;
   const heroCandidate = `${base}/library_hero.jpg`;
@@ -273,9 +283,15 @@ async function buildVerifiedSteamAssets(appId: number): Promise<GameArtworkAsset
     urlExists(logoCandidate, 3000)
   ]);
 
+  let fallbackHeader = headerFallback;
+  if (!hasHero || !hasCover) {
+    const apiHeader = await fetchSteamHeaderImage(appId);
+    if (apiHeader) fallbackHeader = apiHeader;
+  }
+
   return {
-    heroUrl: hasHero ? heroCandidate : headerFallback,
-    coverUrl: hasCover ? coverCandidate : headerFallback,
+    heroUrl: hasHero ? heroCandidate : fallbackHeader,
+    coverUrl: hasCover ? coverCandidate : fallbackHeader,
     logoUrl: hasLogo ? logoCandidate : null
   };
 }

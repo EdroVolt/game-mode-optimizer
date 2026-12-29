@@ -94,14 +94,30 @@ export const Dashboard: React.FC<DashboardProps> = ({
   } | null>(null);
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
   const [elapsedText, setElapsedText] = useState('00:00');
+  const toastTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
+  }, []);
 
   const handleApplyInsight = async (insight: AdvisorInsight) => {
     if (insight.actionType === 'set_profile' && insight.targetGame && insight.targetPreset) {
+      const targetLower = insight.targetGame.toLowerCase();
+      const existing = appState.settings.gameProfiles.find(
+        (p) => p.exeName.toLowerCase() === targetLower
+      );
       const filtered = appState.settings.gameProfiles.filter(
-        (p) => p.exeName.toLowerCase() !== insight.targetGame!.toLowerCase()
+        (p) => p.exeName.toLowerCase() !== targetLower
       );
       await onUpdateSettings({
-        gameProfiles: [...filtered, { exeName: insight.targetGame, preset: insight.targetPreset }]
+        gameProfiles: [
+          ...filtered,
+          existing
+            ? { ...existing, preset: insight.targetPreset }
+            : { exeName: insight.targetGame, preset: insight.targetPreset }
+        ]
       });
       showToast(`Applied ${insight.targetPreset.replace('_', ' ')} profile to ${insight.targetGame}.`);
     } else if (insight.actionType === 'enable_islc') {
@@ -162,7 +178,11 @@ export const Dashboard: React.FC<DashboardProps> = ({
 
   const showToast = (msg: string) => {
     setToast(msg);
-    setTimeout(() => setToast(null), 3500);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => {
+      toastTimerRef.current = null;
+      setToast(null);
+    }, 3500);
   };
 
   const handleToggle = async () => {

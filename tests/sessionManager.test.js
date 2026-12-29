@@ -361,3 +361,109 @@ test('SessionManager v8.0 supports custom profiles, process rules, resolution/HD
   }
 });
 
+test('SessionManager restores originally-null registry keys and restores applied gaming plan settings', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gm-restore-fidelity-'));
+  try {
+    const calls = [];
+    const mockState = makeBaseMockState();
+    const manager = new SessionManager(tmpDir, {
+      isAdmin: true,
+      adapter: {
+        ...createMockAdapter(mockState),
+        getActivePowerPlan: async () => ({ guid: 'balanced-guid', name: 'Balanced' }),
+        activateGamingPowerPlan: async () => ({
+          ok: true,
+          appliedGuid: 'high-guid',
+          appliedName: 'High performance'
+        }),
+        getCpuPowerValues: async (guid) => ({
+          boostMode: guid === 'high-guid' ? 2 : 1,
+          maxProcessorState: guid === 'high-guid' ? 100 : 100
+        }),
+        setMaxProcessorState: async (guid, pct) => {
+          calls.push(`setMax:${guid}:${pct}`);
+          return true;
+        },
+        setCpuBoostModeRaw: async (guid, val) => {
+          calls.push(`setBoostRaw:${guid}:${val}`);
+          return true;
+        },
+        getTransparencySetting: async () => null,
+        setTransparencySetting: async (val) => {
+          calls.push(`setTrans:${val}`);
+          return true;
+        },
+        getToastsEnabled: async () => null,
+        setToastsEnabled: async (val) => {
+          calls.push(`setToasts:${val}`);
+          return true;
+        },
+        getGameDvrEnabled: async () => null,
+        setGameDvrEnabled: async (val) => {
+          calls.push(`setDvr:${val}`);
+          return true;
+        },
+        setPowerPlan: async (guid) => {
+          calls.push(`setPlan:${guid}`);
+          return true;
+        }
+      }
+    });
+    await manager.init();
+    manager.updateSettings({
+      disableTransparency: true,
+      muteNotificationsOnEngage: true,
+      disableGameDvrOnEngage: true,
+      maxProcessorState: 99
+    });
+
+    await manager.engageGamingMode('manual');
+    assert.ok(calls.includes('setMax:high-guid:99'));
+    assert.ok(calls.includes('setTrans:0'));
+    assert.ok(calls.includes('setToasts:0'));
+    assert.ok(calls.includes('setDvr:0'));
+
+    await manager.restoreSession('manual');
+    assert.ok(calls.includes('setMax:high-guid:100'), 'expected applied gaming plan max CPU state restored');
+    assert.ok(calls.includes('setTrans:null'), 'expected originally-null transparency key deleted');
+    assert.ok(calls.includes('setToasts:null'), 'expected originally-null toasts key deleted');
+    assert.ok(calls.includes('setDvr:null'), 'expected originally-null GameDVR key deleted');
+    assert.ok(calls.includes('setPlan:balanced-guid'));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('SessionManager restoreSession waits for in-flight engage before restoring', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gm-inflight-restore-'));
+  try {
+    let releaseEngage;
+    const engageGate = new Promise((resolve) => {
+      releaseEngage = resolve;
+    });
+    const mockState = makeBaseMockState();
+    const manager = new SessionManager(tmpDir, {
+      isAdmin: true,
+      adapter: {
+        ...createMockAdapter(mockState),
+        activateGamingPowerPlan: async () => {
+          await engageGate;
+          return { ok: true, appliedGuid: 'high-guid', appliedName: 'High performance' };
+        }
+      }
+    });
+    await manager.init();
+
+    const engagePromise = manager.engageGamingMode('manual');
+    await new Promise((r) => setTimeout(r, 20));
+    const restorePromise = manager.restoreSession('app-exit');
+    releaseEngage();
+
+    await engagePromise;
+    const finalState = await restorePromise;
+    assert.equal(finalState.gamingModeActive, false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+

@@ -117,6 +117,7 @@ let registeredToggleHotkey: string | null = null;
 let registeredOverlayHotkey: string | null = null;
 let cachedDiscoveredGames: DiscoveredGame[] = [];
 let benchmarkTimer: NodeJS.Timeout | null = null;
+let overlaySaveTimer: NodeJS.Timeout | null = null;
 
 let sessionManager: SessionManager;
 let telemetryService: TelemetryService;
@@ -175,12 +176,15 @@ function computeOverlayBounds(settings: AppSettings): Electron.Rectangle {
   const height = isDetailed ? 86 : 56;
 
   if (settings.overlayPosition) {
-    return {
-      x: settings.overlayPosition.x,
-      y: settings.overlayPosition.y,
-      width,
-      height
-    };
+    const { x, y } = settings.overlayPosition;
+    const displays = screen.getAllDisplays();
+    const visibleOnAny = displays.some((d) => {
+      const wa = d.workArea;
+      return x >= wa.x - 40 && x < wa.x + wa.width - 40 && y >= wa.y - 20 && y < wa.y + wa.height - 20;
+    });
+    if (visibleOnAny) {
+      return { x, y, width, height };
+    }
   }
 
   const corner: OverlayCorner = settings.overlayCorner;
@@ -357,8 +361,13 @@ function createOverlayWindow(): void {
 
   overlayWindow.on('moved', () => {
     if (!overlayWindow || overlayWindow.isDestroyed()) return;
-    const [x, y] = overlayWindow.getPosition();
-    sessionManager.updateSettings({ overlayPosition: { x, y } });
+    if (overlaySaveTimer) clearTimeout(overlaySaveTimer);
+    overlaySaveTimer = setTimeout(() => {
+      overlaySaveTimer = null;
+      if (!overlayWindow || overlayWindow.isDestroyed()) return;
+      const [x, y] = overlayWindow.getPosition();
+      sessionManager.updateSettings({ overlayPosition: { x, y } });
+    }, 300);
   });
 
   const devUrl = process.env.VITE_DEV_SERVER_URL;
@@ -576,12 +585,7 @@ function updateTrayMenu(): void {
     {
       label: 'Open Console Mode',
       click: () => {
-        showWindow();
-        setTimeout(() => {
-          if (mainWindow && !mainWindow.isDestroyed()) {
-            mainWindow.webContents.send('gm:enterConsoleMode');
-          }
-        }, 250);
+        openConsoleModeWindow();
       }
     },
     {
@@ -599,6 +603,22 @@ function updateTrayMenu(): void {
   ]);
 
   tray.setContextMenu(menu);
+}
+
+function openConsoleModeWindow(): void {
+  const wasCreated = !mainWindow || mainWindow.isDestroyed();
+  showWindow();
+  const win = mainWindow;
+  if (!win || win.isDestroyed()) return;
+  if (wasCreated || win.webContents.isLoading()) {
+    win.webContents.once('did-finish-load', () => {
+      if (!win.isDestroyed()) {
+        win.webContents.send('gm:enterConsoleMode');
+      }
+    });
+  } else {
+    win.webContents.send('gm:enterConsoleMode');
+  }
 }
 
 function showWindow(): void {
@@ -1098,10 +1118,13 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('gm:relaunchAsAdmin', async () => {
     const args = process.argv.slice(1);
+    app.releaseSingleInstanceLock();
     const res = await relaunchAsAdmin(process.execPath, args);
     if (res.ok) {
       isQuitting = true;
       app.quit();
+    } else {
+      app.requestSingleInstanceLock();
     }
     return res;
   });
@@ -1210,12 +1233,7 @@ if (!gotSingleInstanceLock) {
     gameWatcher.start();
 
     xinputListener = new XInputChordListener(() => {
-      showWindow();
-      setTimeout(() => {
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents.send('gm:enterConsoleMode');
-        }
-      }, 250);
+      openConsoleModeWindow();
     });
     if (latestState.settings.globalControllerChordEnabled) {
       xinputListener.start();
@@ -1228,6 +1246,14 @@ if (!gotSingleInstanceLock) {
 
   app.on('before-quit', (event) => {
     isQuitting = true;
+    if (benchmarkTimer) {
+      clearInterval(benchmarkTimer);
+      benchmarkTimer = null;
+    }
+    if (overlaySaveTimer) {
+      clearTimeout(overlaySaveTimer);
+      overlaySaveTimer = null;
+    }
     telemetryService?.stop();
     fpsMonitor?.stop();
     gameWatcher?.stop();

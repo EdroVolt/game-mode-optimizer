@@ -461,6 +461,7 @@ export class SessionManager {
   private sessionHistory: SessionSummary[] = [];
   private logs: ActivityLogEntry[] = [];
   private busy = false;
+  private inFlightOp: Promise<unknown> | null = null;
   private lastDrainAlertAt = 0;
 
   private metrics: SessionMetricsAccumulator | null = null;
@@ -1176,6 +1177,7 @@ export class SessionManager {
     }
     this.busy = true;
 
+    const op = (async (): Promise<AppState> => {
     try {
       const effective = this.resolveEffectiveConfig(detectedGame);
       const skipPowerBoost = this.onBattery && this.settings.preventHighPerfOnBattery;
@@ -1209,6 +1211,13 @@ export class SessionManager {
         ]);
       }
 
+      if (this.audioDevices.length === 0 && effective.audioDeviceId) {
+        try {
+          this.audioDevices = await this.adapter.listAudioPlaybackDevices();
+        } catch {
+          // Non-fatal fallback
+        }
+      }
       const defaultAudio = this.audioDevices.find((d) => d.isDefault);
       const currentHz = this.getDisplayRefreshHz();
       const [currentMode, currentHdr] = await Promise.all([
@@ -1230,6 +1239,10 @@ export class SessionManager {
         originalGameMode: this.settings.enableWindowsGameMode ? gameMode : null,
         originalTransparency: this.settings.disableTransparency ? transparency : null,
         originalToastsEnabled: this.settings.muteNotificationsOnEngage ? toastsEnabled : null,
+        touchedTransparency: false,
+        touchedToasts: false,
+        touchedGameDvr: false,
+        attemptedDscpQos: false,
         originalCpuBoostMode:
           !skipPowerBoost && effective.cpuBoostMode !== 'default'
             ? cpuPowerValues.boostMode
@@ -1319,6 +1332,28 @@ export class SessionManager {
           this.addLog('success', 'power', `Activated power plan: ${planResult.appliedName}.`);
           this.onPowerPlanChanged?.();
 
+          if (planResult.appliedGuid) {
+            snapshot.appliedPowerPlanGuid = planResult.appliedGuid;
+            const [appliedCpu, appliedWifi, appliedCooling] = await Promise.all([
+              this.adapter.getCpuPowerValues(planResult.appliedGuid),
+              this.settings.wifiMaxPerfOnEngage
+                ? this.adapter.getWifiPowerMode(planResult.appliedGuid)
+                : Promise.resolve(null),
+              this.settings.activeCoolingPolicyOnEngage
+                ? this.adapter.getCoolingPolicy(planResult.appliedGuid)
+                : Promise.resolve(null)
+            ]);
+            snapshot.appliedPlanOriginalCpuBoostMode =
+              effective.cpuBoostMode !== 'default' ? appliedCpu.boostMode : null;
+            snapshot.appliedPlanOriginalMaxProcessorState =
+              effective.maxProcessorState < 100 ? appliedCpu.maxProcessorState : null;
+            snapshot.appliedPlanOriginalWifiPowerMode =
+              this.settings.wifiMaxPerfOnEngage ? appliedWifi : null;
+            snapshot.appliedPlanOriginalCoolingPolicy =
+              this.settings.activeCoolingPolicyOnEngage ? appliedCooling : null;
+            this.saveSnapshot(snapshot);
+          }
+
           if (planResult.appliedGuid && effective.cpuBoostMode !== 'default') {
             const ok = await this.adapter.setCpuBoostMode(
               planResult.appliedGuid,
@@ -1379,6 +1414,10 @@ export class SessionManager {
       // 2b. Disable Xbox Game Bar background DVR
       if (this.settings.disableGameDvrOnEngage) {
         const ok = await this.adapter.setGameDvrEnabled(0);
+        if (ok) {
+          snapshot.touchedGameDvr = true;
+          this.saveSnapshot(snapshot);
+        }
         this.addLog(
           ok ? 'success' : 'warn',
           'tweaks',
@@ -1470,6 +1509,10 @@ export class SessionManager {
       // 6. Disable Transparency effects
       if (this.settings.disableTransparency) {
         const ok = await this.adapter.setTransparencySetting(0);
+        if (ok) {
+          snapshot.touchedTransparency = true;
+          this.saveSnapshot(snapshot);
+        }
         this.addLog(
           ok ? 'success' : 'warn',
           'tweaks',
@@ -1480,6 +1523,10 @@ export class SessionManager {
       // 7. Mute Windows Toast Notifications
       if (this.settings.muteNotificationsOnEngage) {
         const ok = await this.adapter.setToastsEnabled(0);
+        if (ok) {
+          snapshot.touchedToasts = true;
+          this.saveSnapshot(snapshot);
+        }
         this.addLog(
           ok ? 'success' : 'warn',
           'tweaks',
@@ -1510,6 +1557,7 @@ export class SessionManager {
             const stopRes = await this.adapter.stopService(svc.name);
             if (stopRes.ok) {
               snapshot.stoppedServices.push(svc.name);
+              this.saveSnapshot(snapshot);
               this.addLog('success', 'tweaks', `Paused service: ${svc.displayName} (${svc.name}).`);
             } else {
               this.addLog('warn', 'tweaks', `Could not pause ${svc.displayName}: ${stopRes.reason}`);
@@ -1540,6 +1588,7 @@ export class SessionManager {
           );
           snapshot.suspendedProcesses = suspendRes.affected;
           if (suspendRes.affected.length > 0) {
+            this.saveSnapshot(snapshot);
             this.addLog(
               'success',
               'process',
@@ -1662,6 +1711,8 @@ export class SessionManager {
           ])
         ).slice(0, 10);
         if (exeList.length > 0) {
+          snapshot.attemptedDscpQos = true;
+          this.saveSnapshot(snapshot);
           const applied = await this.adapter.applyGameDscpPolicies(exeList);
           snapshot.appliedDscpPolicies = applied;
           if (applied.length > 0) {
@@ -1688,11 +1739,26 @@ export class SessionManager {
     } finally {
       this.busy = false;
     }
+    })();
+
+    this.inFlightOp = op;
+    try {
+      return await op;
+    } finally {
+      if (this.inFlightOp === op) this.inFlightOp = null;
+    }
   }
 
   public async restoreSession(
     reason: 'manual' | 'auto' | 'app-exit' | 'crash-recovery'
   ): Promise<AppState> {
+    if (this.inFlightOp) {
+      try {
+        await this.inFlightOp;
+      } catch {
+        // Proceed with restore after failed engage
+      }
+    }
     if (this.busy) return this.getState();
 
     const snap = this.snapshot;
@@ -1740,19 +1806,62 @@ export class SessionManager {
         }
       }
 
-      // 3b. Remove Windows DSCP 46 QoS policies
-      if (Array.isArray(snap.appliedDscpPolicies) && snap.appliedDscpPolicies.length > 0) {
+      // 3b. Remove Windows DSCP 46 QoS policies (unconditionally if attempted, in case of partial timeout)
+      if (
+        snap.attemptedDscpQos ||
+        (Array.isArray(snap.appliedDscpPolicies) && snap.appliedDscpPolicies.length > 0)
+      ) {
         const ok = await this.adapter.removeGameDscpPolicies();
         this.addLog(
           ok ? 'success' : 'warn',
           'tweaks',
           ok
-            ? `Removed ${snap.appliedDscpPolicies.length} DSCP game QoS policy rule(s).`
+            ? `Removed DSCP game QoS policy rule(s).`
             : 'Could not remove DSCP game QoS policy rules.'
         );
       }
 
-      // 4. Restore CPU boost / max processor state / Wi-Fi power mode / Power Plan
+      // 4. Restore CPU boost / max processor state / Wi-Fi power mode on the APPLIED gaming plan first
+      if (snap.appliedPowerPlanGuid && snap.appliedPowerPlanGuid !== snap.originalPowerPlanGuid) {
+        if (
+          snap.appliedPlanOriginalCpuBoostMode !== null &&
+          snap.appliedPlanOriginalCpuBoostMode !== undefined
+        ) {
+          await this.adapter.setCpuBoostModeRaw(
+            snap.appliedPowerPlanGuid,
+            snap.appliedPlanOriginalCpuBoostMode
+          );
+        }
+        if (
+          snap.appliedPlanOriginalMaxProcessorState !== null &&
+          snap.appliedPlanOriginalMaxProcessorState !== undefined
+        ) {
+          await this.adapter.setMaxProcessorState(
+            snap.appliedPowerPlanGuid,
+            snap.appliedPlanOriginalMaxProcessorState
+          );
+        }
+        if (
+          snap.appliedPlanOriginalWifiPowerMode !== null &&
+          snap.appliedPlanOriginalWifiPowerMode !== undefined
+        ) {
+          await this.adapter.setWifiPowerMode(
+            snap.appliedPowerPlanGuid,
+            snap.appliedPlanOriginalWifiPowerMode
+          );
+        }
+        if (
+          snap.appliedPlanOriginalCoolingPolicy !== null &&
+          snap.appliedPlanOriginalCoolingPolicy !== undefined
+        ) {
+          await this.adapter.setCoolingPolicy(
+            snap.appliedPowerPlanGuid,
+            snap.appliedPlanOriginalCoolingPolicy
+          );
+        }
+      }
+
+      // 4a. Restore original Power Plan & its saved settings
       if (snap.originalPowerPlanGuid) {
         if (snap.originalCpuBoostMode !== null && snap.originalCpuBoostMode !== undefined) {
           await this.adapter.setCpuBoostModeRaw(
@@ -1798,8 +1907,8 @@ export class SessionManager {
         const plRes = await this.adapter.setGpuPowerLimit(snap.originalGpuPowerLimitW);
         this.addLog(plRes.ok ? 'success' : 'warn', 'power', plRes.message);
       }
-      if (snap.originalGameDvr !== null && snap.originalGameDvr !== undefined) {
-        await this.adapter.setGameDvrEnabled(snap.originalGameDvr);
+      if (snap.touchedGameDvr || (snap.originalGameDvr !== null && snap.originalGameDvr !== undefined)) {
+        await this.adapter.setGameDvrEnabled(snap.originalGameDvr ?? null);
       }
 
       // 5. Restore display resolution & refresh rate
@@ -1867,9 +1976,12 @@ export class SessionManager {
         );
       }
 
-      // 8. Restore Transparency setting
-      if (snap.originalTransparency !== undefined && snap.originalTransparency !== null) {
-        const ok = await this.adapter.setTransparencySetting(snap.originalTransparency);
+      // 8. Restore Transparency setting (including deleting if originally unset/null)
+      if (
+        snap.touchedTransparency ||
+        (snap.originalTransparency !== undefined && snap.originalTransparency !== null)
+      ) {
+        const ok = await this.adapter.setTransparencySetting(snap.originalTransparency ?? null);
         this.addLog(
           ok ? 'success' : 'warn',
           'tweaks',
@@ -1877,9 +1989,12 @@ export class SessionManager {
         );
       }
 
-      // 9. Restore Toast Notifications
-      if (snap.originalToastsEnabled !== undefined && snap.originalToastsEnabled !== null) {
-        const ok = await this.adapter.setToastsEnabled(snap.originalToastsEnabled);
+      // 9. Restore Toast Notifications (including deleting if originally unset/null)
+      if (
+        snap.touchedToasts ||
+        (snap.originalToastsEnabled !== undefined && snap.originalToastsEnabled !== null)
+      ) {
+        const ok = await this.adapter.setToastsEnabled(snap.originalToastsEnabled ?? null);
         this.addLog(
           ok ? 'success' : 'warn',
           'tweaks',

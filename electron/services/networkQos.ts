@@ -191,9 +191,14 @@ function measureDownloadMbps(url: string, timeoutMs = 10000): Promise<number | n
     let bytes = 0;
     let settled = false;
 
+    let hardTimer: NodeJS.Timeout | null = null;
     const finish = (val: number | null) => {
       if (settled) return;
       settled = true;
+      if (hardTimer) {
+        clearTimeout(hardTimer);
+        hardTimer = null;
+      }
       resolve(val);
     };
 
@@ -224,6 +229,16 @@ function measureDownloadMbps(url: string, timeoutMs = 10000): Promise<number | n
       }
     );
 
+    hardTimer = setTimeout(() => {
+      req.destroy();
+      const elapsedSec = (performance.now() - start) / 1000;
+      if (elapsedSec > 0.5 && bytes > 100_000) {
+        finish(Math.round(((bytes * 8) / (elapsedSec * 1_000_000)) * 10) / 10);
+      } else {
+        finish(null);
+      }
+    }, timeoutMs);
+
     req.on('timeout', () => {
       req.destroy();
       const elapsedSec = (performance.now() - start) / 1000;
@@ -243,9 +258,14 @@ function measureUploadMbps(url: string, payloadBytes = 2_000_000, timeoutMs = 10
     const start = performance.now();
     let settled = false;
 
+    let hardTimer: NodeJS.Timeout | null = null;
     const finish = (val: number | null) => {
       if (settled) return;
       settled = true;
+      if (hardTimer) {
+        clearTimeout(hardTimer);
+        hardTimer = null;
+      }
       resolve(val);
     };
 
@@ -279,6 +299,11 @@ function measureUploadMbps(url: string, payloadBytes = 2_000_000, timeoutMs = 10
         });
       }
     );
+
+    hardTimer = setTimeout(() => {
+      req.destroy();
+      finish(null);
+    }, timeoutMs);
 
     req.on('timeout', () => {
       req.destroy();

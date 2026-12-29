@@ -128,6 +128,7 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
   const [launchStep, setLaunchStep] = useState(0);
 
   const cardRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const mountedRef = useRef(true);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const heroFadeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const launchingRef = useRef(false);
@@ -155,7 +156,9 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
   }, []);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
       if (heroFadeTimerRef.current) clearTimeout(heroFadeTimerRef.current);
     };
@@ -165,11 +168,13 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
     setScanning(true);
     try {
       const games = await window.gameModeApi.scanInstalledGames();
+      if (!mountedRef.current) return;
       setDiscovered(games);
 
       // Resolve artwork progressively in batches of 6 for ALL games (Steam & non-Steam)
       const BATCH_SIZE = 6;
       for (let i = 0; i < games.length; i += BATCH_SIZE) {
+        if (!mountedRef.current) return;
         const batch = games.slice(i, i + BATCH_SIZE);
         const results = await Promise.all(
           batch.map(async (g) => ({
@@ -177,6 +182,7 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
             assets: await window.gameModeApi.resolveGameArtwork(g.title, g.appId)
           }))
         );
+        if (!mountedRef.current) return;
         setArtCache((prev) => {
           const next = { ...prev };
           for (const item of results) {
@@ -188,7 +194,7 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
         });
       }
     } finally {
-      setScanning(false);
+      if (mountedRef.current) setScanning(false);
     }
   }, []);
 
@@ -298,14 +304,19 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
       if (resolved?.heroUrl && !brokenAssets[`${key}:heroUrl`]) return resolved.heroUrl;
       if (resolved?.coverUrl && !brokenAssets[`${key}:coverUrl`]) return resolved.coverUrl;
 
-      if (!game.appId) return null;
-      const heroCdnKey = `${game.appId}:hero`;
+      const extractedId =
+        game.appId ||
+        resolved?.heroUrl?.match(/\/steam\/apps\/(\d+)\//)?.[1] ||
+        resolved?.coverUrl?.match(/\/steam\/apps\/(\d+)\//)?.[1] ||
+        null;
+      if (!extractedId) return null;
+      const heroCdnKey = `${extractedId}:hero`;
       if (!brokenAssets[heroCdnKey]) {
-        return `https://cdn.cloudflare.steamstatic.com/steam/apps/${game.appId}/library_hero.jpg`;
+        return `https://cdn.cloudflare.steamstatic.com/steam/apps/${extractedId}/library_hero.jpg`;
       }
-      const headerCdnKey = `${game.appId}:header`;
+      const headerCdnKey = `${extractedId}:header`;
       if (!brokenAssets[headerCdnKey]) {
-        return `https://cdn.cloudflare.steamstatic.com/steam/apps/${game.appId}/header.jpg`;
+        return `https://cdn.cloudflare.steamstatic.com/steam/apps/${extractedId}/header.jpg`;
       }
       return null;
     },
@@ -322,14 +333,19 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
       if (resolved?.coverUrl && !brokenAssets[`${key}:coverUrl`]) return resolved.coverUrl;
       if (resolved?.heroUrl && !brokenAssets[`${key}:heroUrl`]) return resolved.heroUrl;
 
-      if (!game.appId) return null;
-      const coverCdnKey = `${game.appId}:cover`;
+      const extractedId =
+        game.appId ||
+        resolved?.coverUrl?.match(/\/steam\/apps\/(\d+)\//)?.[1] ||
+        resolved?.heroUrl?.match(/\/steam\/apps\/(\d+)\//)?.[1] ||
+        null;
+      if (!extractedId) return null;
+      const coverCdnKey = `${extractedId}:cover`;
       if (!brokenAssets[coverCdnKey]) {
-        return `https://cdn.cloudflare.steamstatic.com/steam/apps/${game.appId}/library_600x900_2x.jpg`;
+        return `https://cdn.cloudflare.steamstatic.com/steam/apps/${extractedId}/library_600x900_2x.jpg`;
       }
-      const headerCdnKey = `${game.appId}:header`;
+      const headerCdnKey = `${extractedId}:header`;
       if (!brokenAssets[headerCdnKey]) {
-        return `https://cdn.cloudflare.steamstatic.com/steam/apps/${game.appId}/header.jpg`;
+        return `https://cdn.cloudflare.steamstatic.com/steam/apps/${extractedId}/header.jpg`;
       }
       return null;
     },
@@ -1060,9 +1076,11 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
             return next;
           });
         } else if (action === 'confirm') {
-          void launchGame(library[selectedGameIdx]);
+          const target = library[selectedGameIdx];
+          if (target) void launchGame(target);
         } else if (action === 'actionX') {
-          void cycleGamePreset(library[selectedGameIdx].exeName);
+          const target = library[selectedGameIdx];
+          if (target) void cycleGamePreset(target.exeName);
         }
       } else if (activeTab === 'performance') {
         const cols = 3;
@@ -1170,7 +1188,7 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
             key={`prev-${heroPrev}`}
             src={heroPrev}
             alt=""
-            className={`absolute inset-0 h-full w-full object-cover object-top cinema-ken-burns transition-opacity duration-700 ${
+            className={`absolute inset-0 h-full w-full object-cover object-[50%_22%] cinema-ken-burns transition-opacity duration-700 ${
               isLibrary ? (heroVisible ? 'opacity-0' : 'opacity-95') : 'opacity-0'
             }`}
           />
@@ -1181,7 +1199,7 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
             src={heroCurr}
             alt=""
             onError={() => handleHeroImgError(heroCurr)}
-            className={`absolute inset-0 h-full w-full object-cover object-top transition-all duration-700 ${
+            className={`absolute inset-0 h-full w-full object-cover object-[50%_22%] transition-all duration-700 ${
               isLibrary
                 ? heroVisible
                   ? heroPanAnim
@@ -1193,15 +1211,15 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
 
         {/* Drifting Ambient Accent Orbs */}
         <div
-          className="cinema-orb-a absolute -left-24 top-[14%] h-[420px] w-[420px] rounded-full blur-[110px] transition-colors duration-700"
+          className="cinema-orb-a absolute -left-24 top-[10%] h-[460px] w-[460px] rounded-full blur-[110px] transition-colors duration-700"
           style={{
-            backgroundColor: `rgba(${accentCss}, ${isLibrary ? 0.22 : 0.1})`
+            backgroundColor: `rgba(${accentCss}, ${isLibrary ? 0.32 : 0.12})`
           }}
         />
         <div
-          className="cinema-orb-b absolute right-[4%] -top-24 h-[380px] w-[380px] rounded-full blur-[120px] transition-colors duration-700"
+          className="cinema-orb-b absolute right-[4%] -top-20 h-[420px] w-[420px] rounded-full blur-[120px] transition-colors duration-700"
           style={{
-            backgroundColor: `rgba(${accentCss}, ${isLibrary ? 0.14 : 0.06})`
+            backgroundColor: `rgba(${accentCss}, ${isLibrary ? 0.2 : 0.08})`
           }}
         />
 
@@ -1209,10 +1227,10 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
         <div
           className="absolute inset-0 transition-all duration-700"
           style={{
-            background: `radial-gradient(ellipse 70% 58% at 22% 48%, rgba(${accentCss}, ${
-              isLibrary ? 0.24 : 0.12
-            }) 0%, transparent 68%), radial-gradient(ellipse 55% 45% at 80% 18%, rgba(${accentCss}, ${
-              isLibrary ? 0.14 : 0.06
+            background: `radial-gradient(ellipse 70% 58% at 22% 40%, rgba(${accentCss}, ${
+              isLibrary ? 0.3 : 0.14
+            }) 0%, transparent 68%), radial-gradient(ellipse 55% 45% at 80% 22%, rgba(${accentCss}, ${
+              isLibrary ? 0.18 : 0.07
             }) 0%, transparent 65%)`
           }}
         />
@@ -1222,7 +1240,7 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
           className="absolute inset-0 transition-opacity duration-500"
           style={{
             background: isLibrary
-              ? 'linear-gradient(180deg, rgba(9,9,11,0.52) 0%, rgba(9,9,11,0.12) 34%, rgba(9,9,11,0.68) 68%, rgba(9,9,11,0.96) 100%)'
+              ? 'linear-gradient(180deg, rgba(9,9,11,0.34) 0%, rgba(9,9,11,0.08) 34%, rgba(9,9,11,0.72) 72%, rgba(9,9,11,0.97) 100%)'
               : 'linear-gradient(180deg, rgba(9,9,11,0.72) 0%, rgba(9,9,11,0.88) 100%)'
           }}
         />
@@ -1339,10 +1357,11 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
         )}
 
         {activeTab === 'library' && (
-          <div className="flex-1 flex flex-col justify-end gap-7 pb-1">
-            {/* Hero Stage — directional staggered reveal */}
+          <div className="flex-1 flex flex-col justify-between gap-6 pt-8 lg:pt-12 pb-1">
+            {/* Hero Stage Row — game focus on left, live telemetry glass card on right */}
+            <div className="flex items-start justify-between gap-10">
             {focusedGame ? (
-              <div key={focusedGame.exeName} className="space-y-5 max-w-2xl">
+              <div key={focusedGame.exeName} className="space-y-5 max-w-2xl flex-1 min-w-0">
                 <div
                   className={`${slideAnim} flex flex-wrap items-center gap-2 text-[11px] font-medium`}
                   style={{ animationDelay: '0ms' }}
@@ -1512,11 +1531,100 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
                 </div>
               </div>
             ) : (
-              <div className="py-12 text-zinc-300 text-sm">
+              <div className="py-12 text-zinc-300 text-sm flex-1">
                 No games found. Press Rescan or add games in Desktop mode.
               </div>
             )}
 
+              {/* Live Telemetry & Session Glass Card — balances 16:9 upper stage */}
+              <aside className="hidden lg:flex w-[320px] xl:w-[350px] shrink-0 flex-col gap-4 rounded-2xl bg-[#131317]/65 border border-white/[0.11] backdrop-blur-2xl p-5 shadow-[0_24px_64px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.06)]">
+                <div className="flex items-center justify-between gap-2 pb-3 border-b border-white/[0.08]">
+                  <div className="flex items-center gap-2">
+                    <span
+                      className="h-2 w-2 rounded-full"
+                      style={{
+                        backgroundColor: appState.gamingModeActive ? '#22c55e' : `rgb(${accentCss})`,
+                        boxShadow: `0 0 10px rgba(${appState.gamingModeActive ? '34, 197, 94' : accentCss}, 0.8)`
+                      }}
+                    />
+                    <span className="font-mono text-[11px] font-semibold tracking-wider uppercase text-zinc-200">
+                      {appState.gamingModeActive ? 'Session Active' : 'Session Ready'}
+                    </span>
+                  </div>
+                  <button
+                    onClick={() => void toggleGamingMode()}
+                    className={`rounded-full px-3 py-1 font-mono text-[10px] font-semibold uppercase tracking-wider border transition cursor-pointer ${
+                      appState.gamingModeActive
+                        ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
+                        : 'border-white/[0.14] bg-white/[0.08] text-white hover:bg-white/[0.16]'
+                    }`}
+                  >
+                    {appState.gamingModeActive ? 'Restore · Y' : 'Engage · Y'}
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div className="rounded-xl bg-[#09090b]/55 border border-white/[0.07] p-3">
+                    <div className="font-mono text-[10px] text-zinc-500 uppercase">CPU</div>
+                    <div className="font-mono text-lg font-semibold tabular-nums text-sky-400 mt-0.5">
+                      {telemetry ? `${telemetry.cpuUsagePercent.toFixed(0)}%` : '—'}
+                    </div>
+                  </div>
+                  <div className="rounded-xl bg-[#09090b]/55 border border-white/[0.07] p-3">
+                    <div className="font-mono text-[10px] text-zinc-500 uppercase">GPU</div>
+                    <div
+                      className={`font-mono text-lg font-semibold tabular-nums mt-0.5 ${
+                        gpu?.thermalThrottling ? 'text-red-400' : 'text-emerald-400'
+                      }`}
+                    >
+                      {gpu?.available && gpu.tempC != null ? `${Math.round(gpu.tempC)}°C` : '—'}
+                    </div>
+                  </div>
+                  <div className="rounded-xl bg-[#09090b]/55 border border-white/[0.07] p-3">
+                    <div className="font-mono text-[10px] text-zinc-500 uppercase">RAM</div>
+                    <div className="font-mono text-lg font-semibold tabular-nums text-zinc-100 mt-0.5">
+                      {telemetry ? `${telemetry.ramPercent.toFixed(0)}%` : '—'}
+                    </div>
+                  </div>
+                  <div className="rounded-xl bg-[#09090b]/55 border border-white/[0.07] p-3">
+                    <div className="font-mono text-[10px] text-zinc-500 uppercase">Ping</div>
+                    <div className="font-mono text-lg font-semibold tabular-nums text-emerald-400 mt-0.5">
+                      {net?.pingMs != null ? `${net.pingMs} ms` : '—'}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap gap-1.5 font-mono text-[10px]">
+                  <span className="rounded-full bg-white/[0.06] border border-white/[0.1] px-2.5 py-1 text-zinc-200">
+                    {appState.healthAudit?.displayRefreshHz ? `${appState.healthAudit.displayRefreshHz} Hz` : 'Display Auto'}
+                  </span>
+                  <span className="rounded-full bg-white/[0.06] border border-white/[0.1] px-2.5 py-1 text-zinc-200">
+                    {appState.settings.timerResolutionMs > 0
+                      ? `${appState.settings.timerResolutionMs} ms timer`
+                      : 'Timer Auto'}
+                  </span>
+                  {appState.settings.enableWindowsDscpQos && (
+                    <span className="rounded-full bg-emerald-500/15 border border-emerald-400/30 px-2.5 py-1 text-emerald-300">
+                      DSCP 46
+                    </span>
+                  )}
+                </div>
+
+                <button
+                  onClick={() => {
+                    playTabWhoosh(soundEnabled);
+                    setDrawerIdx(0);
+                    setDrawerOpen(true);
+                  }}
+                  className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-white/[0.12] bg-white/[0.07] hover:bg-white/[0.14] py-2.5 font-mono text-[11px] font-semibold text-white transition cursor-pointer"
+                >
+                  <SlidersHorizontal className="h-3.5 w-3.5 text-sky-400" />
+                  {g.menu} · Control Center
+                </button>
+              </aside>
+            </div>
+
+            <div className="space-y-2">
             {/* Library Filter Pills */}
             <div className="flex items-center gap-2 -mb-3">
               {(
@@ -1641,56 +1749,87 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
                         {/* Top edge glass specular sheen */}
                         <div className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-white/40 to-transparent" />
 
-                        {/* Bottom scrim for cover readability */}
-                        {coverUrl && (
-                          <div className="absolute inset-0 bg-gradient-to-t from-black/88 via-black/15 to-black/35" />
-                        )}
-
-                        {/* Foreground card layout: store badge + playtime + display title */}
-                        <div className="relative h-full p-4 flex flex-col justify-between">
-                          <div className="flex items-center justify-between gap-2">
-                            <span
-                              className="rounded-full bg-[#09090b]/65 backdrop-blur-md px-2.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider"
-                              style={{
-                                color: selected ? `rgb(${accentCss})` : `rgb(${cardAccentCss})`,
-                                border: `1px solid rgba(${selected ? accentCss : cardAccentCss}, 0.45)`
-                              }}
-                            >
-                              {game.launcher}
-                            </span>
-                            <div className="flex items-center gap-1.5">
-                              {stats && stats.totalPlaytimeSec > 0 && (
-                                <span className="font-mono text-[10px] text-zinc-200/90 drop-shadow">
-                                  {formatPlaytime(stats.totalPlaytimeSec)}
-                                </span>
-                              )}
-                              {fav && (
-                                <Star className="h-3 w-3 fill-amber-400 text-amber-400 drop-shadow" />
-                              )}
-                            </div>
-                          </div>
-
-                          <div>
-                            <div className="font-display text-xl font-bold leading-[1.08] tracking-wide text-white drop-shadow-[0_4px_14px_rgba(0,0,0,0.8)] line-clamp-2">
-                              {game.title}
-                            </div>
+                        {/* Clean overlay for cover art vs. geometric fallback */}
+                        {coverUrl ? (
+                          <>
                             <div
-                              className="mt-1.5 font-mono text-[10px] tracking-wide"
-                              style={{
-                                color: selected ? `rgb(${accentCss})` : 'rgba(212,212,216,0.8)'
-                              }}
-                            >
-                              {selected
-                                ? `${g.confirm} to play`
-                                : PRESET_LABELS[getGamePreset(game.exeName)]}
+                              className={`absolute inset-0 transition-opacity duration-300 ${
+                                selected
+                                  ? 'bg-gradient-to-t from-black/75 via-transparent to-black/35 opacity-100'
+                                  : 'bg-gradient-to-t from-black/35 via-transparent to-black/25 opacity-0 group-hover:opacity-100'
+                              }`}
+                            />
+                            <div className="relative h-full p-3 flex flex-col justify-between">
+                              <div className="flex items-center justify-between gap-2">
+                                <span
+                                  className={`rounded-full bg-[#09090b]/70 backdrop-blur-md px-2.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider transition-opacity duration-200 ${
+                                    selected ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+                                  }`}
+                                  style={{
+                                    color: selected ? `rgb(${accentCss})` : `rgb(${cardAccentCss})`,
+                                    border: `1px solid rgba(${selected ? accentCss : cardAccentCss}, 0.5)`
+                                  }}
+                                >
+                                  {game.launcher}
+                                </span>
+                                {fav && (
+                                  <Star className="h-3.5 w-3.5 fill-amber-400 text-amber-400 drop-shadow" />
+                                )}
+                              </div>
+                              {selected && (
+                                <div className="cinema-pop self-start rounded-full bg-[#09090b]/75 backdrop-blur-md border border-white/15 px-2.5 py-0.5 font-mono text-[10px] font-semibold text-white">
+                                  {g.confirm} to play
+                                </div>
+                              )}
+                            </div>
+                          </>
+                        ) : (
+                          <div className="relative h-full p-4 flex flex-col justify-between">
+                            <div className="flex items-center justify-between gap-2">
+                              <span
+                                className="rounded-full bg-[#09090b]/65 backdrop-blur-md px-2.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider"
+                                style={{
+                                  color: selected ? `rgb(${accentCss})` : `rgb(${cardAccentCss})`,
+                                  border: `1px solid rgba(${selected ? accentCss : cardAccentCss}, 0.45)`
+                                }}
+                              >
+                                {game.launcher}
+                              </span>
+                              <div className="flex items-center gap-1.5">
+                                {stats && stats.totalPlaytimeSec > 0 && (
+                                  <span className="font-mono text-[10px] text-zinc-200/90 drop-shadow">
+                                    {formatPlaytime(stats.totalPlaytimeSec)}
+                                  </span>
+                                )}
+                                {fav && (
+                                  <Star className="h-3 w-3 fill-amber-400 text-amber-400 drop-shadow" />
+                                )}
+                              </div>
+                            </div>
+
+                            <div>
+                              <div className="font-display text-xl font-bold leading-[1.08] tracking-wide text-white drop-shadow-[0_4px_14px_rgba(0,0,0,0.8)] line-clamp-2">
+                                {game.title}
+                              </div>
+                              <div
+                                className="mt-1.5 font-mono text-[10px] tracking-wide"
+                                style={{
+                                  color: selected ? `rgb(${accentCss})` : 'rgba(212,212,216,0.8)'
+                                }}
+                              >
+                                {selected
+                                  ? `${g.confirm} to play`
+                                  : PRESET_LABELS[getGamePreset(game.exeName)]}
+                              </div>
                             </div>
                           </div>
-                        </div>
+                        )}
                       </button>
                     </div>
                   );
                 })}
               </div>
+            </div>
             </div>
           </div>
         )}

@@ -398,9 +398,18 @@ export interface SessionSnapshot {
   detectedGame: string | null;
   originalPowerPlanGuid: string | null;
   originalPowerPlanName: string | null;
+  appliedPowerPlanGuid?: string | null;
+  appliedPlanOriginalCpuBoostMode?: number | null;
+  appliedPlanOriginalMaxProcessorState?: number | null;
+  appliedPlanOriginalWifiPowerMode?: number | null;
+  appliedPlanOriginalCoolingPolicy?: number | null;
   originalGameMode: GameModeRegistryState | null;
   originalTransparency: number | null;
   originalToastsEnabled: number | null;
+  touchedTransparency?: boolean;
+  touchedToasts?: boolean;
+  touchedGameDvr?: boolean;
+  attemptedDscpQos?: boolean;
   originalCpuBoostMode: number | null;
   originalMaxProcessorState: number | null;
   originalWifiPowerMode: number | null;

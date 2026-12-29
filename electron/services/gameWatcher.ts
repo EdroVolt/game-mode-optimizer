@@ -82,12 +82,14 @@ export class GameWatcher {
 
       if (!isActive) {
         this.sessionManager.addLog('info', 'watcher', `Detected running game: ${primaryGame}.`);
-        await this.sessionManager.engageGamingMode('auto', primaryGame);
-        this.boostedGames.add(primaryGame);
-        this.onNotify(
-          'Gaming Mode Engaged',
-          `Detected ${primaryGame} and optimized your laptop resources.`
-        );
+        const nextState = await this.sessionManager.engageGamingMode('auto', primaryGame);
+        if (nextState.gamingModeActive) {
+          this.boostedGames.add(primaryGame);
+          this.onNotify(
+            'Gaming Mode Engaged',
+            `Detected ${primaryGame} and optimized your laptop resources.`
+          );
+        }
       } else if (!this.boostedGames.has(primaryGame)) {
         // Gaming Mode was already manually engaged — apply priority to newly launched game
         await this.sessionManager.applyPriorityToGame(primaryGame);
@@ -122,6 +124,9 @@ export class GameWatcher {
     let nextDelayMs = 5000;
     try {
       nextDelayMs = await this.pollOnce();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.sessionManager.addLog('warn', 'watcher', `Process scan error: ${msg}`);
     } finally {
       this.inFlight = false;
       this.scheduleNext(nextDelayMs);

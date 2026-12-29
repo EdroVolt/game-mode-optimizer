@@ -166,8 +166,24 @@ export class FpsMonitor {
         }
       });
 
+      let emptyTicks = 0;
       this.flushTimer = setInterval(() => {
-        if (this.buffer.length === 0) return;
+        if (this.buffer.length === 0) {
+          emptyTicks++;
+          if (emptyTicks >= 3 && this.latest.available) {
+            this.latest = {
+              available: false,
+              fps: null,
+              low1PercentFps: null,
+              low01PercentFps: null,
+              frametimeMs: null,
+              stutterCount: 0,
+              processName: null
+            };
+          }
+          return;
+        }
+        emptyTicks = 0;
         const stats = computeFpsStats(this.buffer);
         this.buffer = [];
         this.latest = {
@@ -182,10 +198,10 @@ export class FpsMonitor {
       }, 1000);
 
       proc.on('exit', () => {
-        this.stop();
+        if (this.child === proc) this.stop();
       });
       proc.on('error', () => {
-        this.stop();
+        if (this.child === proc) this.stop();
       });
 
       return true;

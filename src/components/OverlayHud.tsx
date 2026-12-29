@@ -22,10 +22,17 @@ export const OverlayHud: React.FC = () => {
     });
 
     const unsubState = window.gameModeApi.onStateChange(setAppState);
+    let lastHadFps: boolean | null = null;
     const unsubTelemetry = window.gameModeApi.onTelemetry((snap) => {
       setTelemetry(snap);
-      const val = snap.fps?.available && snap.fps.fps !== null ? snap.fps.fps : snap.cpuUsagePercent;
-      setFpsHistory((prev) => [...prev.slice(-35), val]);
+      const nextHasFps = Boolean(snap.fps?.available && snap.fps.fps !== null);
+      const val = nextHasFps ? snap.fps!.fps! : snap.cpuUsagePercent;
+      if (lastHadFps !== null && lastHadFps !== nextHasFps) {
+        setFpsHistory([val]);
+      } else {
+        setFpsHistory((prev) => [...prev.slice(-35), val]);
+      }
+      lastHadFps = nextHasFps;
     });
     const clockTimer = setInterval(() => {
       setClockText(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
