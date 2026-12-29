@@ -2,9 +2,10 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   BatteryCharging,
   BatteryWarning,
+  Cpu,
   EyeOff,
   Gamepad2,
-  Gauge,
+  Headphones,
   ImagePlus,
   Layers,
   Monitor,
@@ -13,6 +14,7 @@ import {
   RefreshCw,
   Shield,
   SlidersHorizontal,
+  Sparkles,
   Star,
   Trash2,
   Volume2,
@@ -57,6 +59,7 @@ import { PerformanceTab } from './console/PerformanceTab';
 import { SystemTab } from './console/SystemTab';
 import {
   type ConsoleTab,
+  type DrawerActionItem,
   formatLastPlayed,
   formatPlaytime,
   getGlyphsLabels,
@@ -438,6 +441,17 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
     };
   }, [appState.sessionHistory, focusedGame]);
 
+  const gameStatsByExe = useMemo(() => {
+    const map = new Map<string, { totalPlaytimeSec: number }>();
+    for (const s of appState.sessionHistory) {
+      if (!s.detectedGame) continue;
+      const key = s.detectedGame.toLowerCase();
+      const prev = map.get(key);
+      map.set(key, { totalPlaytimeSec: (prev?.totalPlaytimeSec ?? 0) + s.durationSec });
+    }
+    return map;
+  }, [appState.sessionHistory]);
+
   const toggleFavoriteGame = useCallback(
     async (exeName: string) => {
       const lower = exeName.toLowerCase();
@@ -799,15 +813,19 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
   );
 
   const drawerActions = useMemo(() => {
-    const items: { label: string; badge?: string; run: () => Promise<void> }[] = [
+    const items: DrawerActionItem[] = [
       {
         label: appState.gamingModeActive ? 'Restore System' : 'Engage Gaming Mode',
         badge: appState.gamingModeActive ? 'ON' : 'OFF',
+        icon: Zap,
+        enabled: appState.gamingModeActive,
         run: toggleGamingMode
       },
       {
         label: appState.overlayVisible ? 'Hide HUD Overlay' : 'Show HUD Overlay',
         badge: appState.overlayVisible ? 'ON' : 'OFF',
+        icon: Layers,
+        enabled: appState.overlayVisible,
         run: async () => {
           playConfirmChime(soundEnabled);
           await onToggleOverlay();
@@ -816,6 +834,8 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
       {
         label: 'Refresh Rate',
         badge: appState.healthAudit?.displayRefreshHz ? `${appState.healthAudit.displayRefreshHz} Hz` : 'Auto',
+        icon: Monitor,
+        enabled: Boolean(appState.healthAudit?.displayRefreshHz && appState.healthAudit.displayRefreshHz > 60),
         run: cycleRefreshRate
       }
     ];
@@ -824,6 +844,8 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
       items.push({
         label: 'GPU Power Cap',
         badge: appState.settings.gpuPowerLimitW === null ? 'Default' : `${appState.settings.gpuPowerLimitW} W`,
+        icon: Cpu,
+        enabled: appState.settings.gpuPowerLimitW !== null,
         run: cycleGpuPowerLimit
       });
     }
@@ -831,7 +853,9 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
     items.push(
       {
         label: 'DSCP 46 Game QoS',
-        badge: appState.settings.enableWindowsDscpQos ? 'ON' : 'OFF',
+        badge: appState.settings.enableWindowsDscpQos ? 'ACTIVE' : 'OFF',
+        icon: Wifi,
+        enabled: appState.settings.enableWindowsDscpQos,
         run: async () => {
           playConfirmChime(soundEnabled);
           await onUpdateSettings({
@@ -844,11 +868,14 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
         badge:
           appState.audioDevices.find((d) => d.id === appState.settings.gamingAudioDeviceId)?.name.split(' ')[0] ||
           'Default',
+        icon: Headphones,
+        enabled: Boolean(appState.settings.gamingAudioDeviceId),
         run: cycleAudioDevice
       },
       {
         label: 'Purge Standby Cache',
-        badge: 'RAM',
+        badge: 'READY',
+        icon: Shield,
         run: async () => {
           playConfirmChime(soundEnabled);
           showToast((await onPurgeStandby()).message);
@@ -857,6 +884,8 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
       {
         label: 'Console UI Sounds',
         badge: appState.settings.consoleSoundEnabled ? 'ON' : 'MUTED',
+        icon: appState.settings.consoleSoundEnabled ? Volume2 : VolumeX,
+        enabled: appState.settings.consoleSoundEnabled,
         run: async () => {
           const next = !appState.settings.consoleSoundEnabled;
           await onUpdateSettings({ consoleSoundEnabled: next });
@@ -866,6 +895,8 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
       {
         label: 'Boot Intro Animation',
         badge: appState.settings.bootIntroEnabled ? 'ON' : 'OFF',
+        icon: Sparkles,
+        enabled: appState.settings.bootIntroEnabled,
         run: async () => {
           playConfirmChime(soundEnabled);
           await onUpdateSettings({ bootIntroEnabled: !appState.settings.bootIntroEnabled });
@@ -876,6 +907,8 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
             {
               label: isGameFavorite(focusedGame.exeName) ? 'Unfavorite Game' : 'Favorite Game',
               badge: isGameFavorite(focusedGame.exeName) ? '★' : '☆',
+              icon: Star,
+              enabled: isGameFavorite(focusedGame.exeName),
               run: async () => {
                 await toggleFavoriteGame(focusedGame.exeName);
               }
@@ -883,6 +916,7 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
             {
               label: 'Set Custom Cover Art',
               badge: 'IMG',
+              icon: ImagePlus,
               run: async () => {
                 await pickCoverForGame(focusedGame.exeName);
               }
@@ -890,6 +924,7 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
             {
               label: 'Hide Game from Library',
               badge: 'HIDE',
+              icon: EyeOff,
               run: async () => {
                 await hideGame(focusedGame.exeName);
               }
@@ -898,6 +933,7 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
         : []),
       {
         label: 'Return to Desktop',
+        icon: Monitor,
         run: async () => {
           setDrawerOpen(false);
           exitToDesktop();
@@ -905,6 +941,7 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
       },
       {
         label: 'Restore & Quit',
+        icon: Power,
         run: async () => {
           playBackTick(soundEnabled);
           window.gameModeApi.quitApp();
@@ -1088,7 +1125,6 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
   const gpu = telemetry?.gpu;
   const net = telemetry?.network;
   const accentCss = rgbStr(accentRgb);
-  const activeTabIdx = TABS.indexOf(activeTab);
 
   const handleHeroImgError = (url: string | null) => {
     if (!focusedGame || !url) return;
@@ -1198,69 +1234,67 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
         />
       </div>
 
-      {/* Minimal Floating Top Bar */}
-      <header className="relative z-20 cinema-enter-top app-drag h-[68px] shrink-0 px-10 flex items-center justify-between">
-        <div className="app-no-drag flex items-center gap-7">
-          <div className="flex items-center gap-2.5 text-sm font-semibold tracking-tight">
-            <span
-              className="h-2.5 w-2.5 rounded-full transition-colors duration-300"
+      {/* Minimal Editorial Top Bar */}
+      <header className="relative z-20 cinema-enter-top app-drag h-[72px] shrink-0 px-10 lg:px-12 flex items-center justify-between">
+        <div className="app-no-drag flex items-center gap-8">
+          <div className="flex items-center gap-2.5">
+            <Gamepad2
+              className="h-5 w-5 transition-colors duration-300"
               style={{
-                backgroundColor: appState.gamingModeActive ? '#22c55e' : `rgb(${accentCss})`,
-                boxShadow: `0 0 12px rgba(${appState.gamingModeActive ? '34, 197, 94' : accentCss}, 0.8)`
+                color: appState.gamingModeActive ? '#22c55e' : `rgb(${accentCss})`
               }}
             />
-            <span className="text-white">GameMode</span>
+            <span className="font-display text-base font-bold tracking-[0.08em] text-zinc-100 uppercase">
+              Console Mode
+            </span>
+            <span
+              className="h-2 w-2 rounded-full transition-colors duration-300"
+              style={{
+                backgroundColor: appState.gamingModeActive ? '#22c55e' : `rgb(${accentCss})`,
+                boxShadow: `0 0 10px rgba(${appState.gamingModeActive ? '34, 197, 94' : accentCss}, 0.8)`
+              }}
+            />
           </div>
 
-          <nav className="relative flex items-center gap-1 rounded-full bg-white/[0.06] border border-white/[0.1] p-1 backdrop-blur-xl text-[13px] font-medium">
-            <span className="text-[10px] font-mono text-zinc-400 px-2">{g.prevTab}</span>
-            <div className="relative flex items-center">
-              <div
-                className="absolute top-0 bottom-0 rounded-full bg-white shadow-lg transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]"
-                style={{
-                  width: '124px',
-                  transform: `translateX(${activeTabIdx * 124}px)`
-                }}
-              />
-              {([
-                { id: 'library', label: 'Library', icon: Gamepad2 },
-                { id: 'performance', label: 'Performance', icon: Gauge },
-                { id: 'system', label: 'System', icon: SlidersHorizontal }
-              ] as const).map((t) => {
-                const Icon = t.icon;
-                const active = activeTab === t.id;
-                return (
-                  <button
-                    key={t.id}
-                    onClick={() => {
-                      if (!active) {
-                        playTabWhoosh(soundEnabled);
-                        setActiveTab(t.id);
-                      }
-                    }}
-                    className={`relative z-10 w-[124px] py-1.5 rounded-full inline-flex items-center justify-center gap-1.5 transition-colors duration-200 cursor-pointer ${
-                      active ? 'text-zinc-950 font-semibold' : 'text-zinc-300 hover:text-white'
-                    }`}
-                  >
-                    <Icon className="h-3.5 w-3.5" />
-                    {t.label}
-                  </button>
-                );
-              })}
-            </div>
-            <span className="text-[10px] font-mono text-zinc-400 px-2">{g.nextTab}</span>
+          <nav className="flex items-center gap-6 text-[15px] font-semibold">
+            <span className="text-[10px] font-mono text-zinc-500 uppercase">{g.prevTab}</span>
+            {([
+              { id: 'library', label: 'Library' },
+              { id: 'performance', label: 'Performance' },
+              { id: 'system', label: 'System' }
+            ] as const).map((t) => {
+              const active = activeTab === t.id;
+              return (
+                <button
+                  key={t.id}
+                  onClick={() => {
+                    if (!active) {
+                      playTabWhoosh(soundEnabled);
+                      setActiveTab(t.id);
+                    }
+                  }}
+                  className={`pb-1.5 border-b-2 transition-all duration-200 cursor-pointer ${
+                    active ? 'text-white' : 'text-zinc-500 border-transparent hover:text-zinc-200'
+                  }`}
+                  style={active ? { borderColor: `rgb(${accentCss})` } : undefined}
+                >
+                  {t.label}
+                </button>
+              );
+            })}
+            <span className="text-[10px] font-mono text-zinc-500 uppercase">{g.nextTab}</span>
           </nav>
         </div>
 
-        <div className="app-no-drag flex items-center gap-3 text-xs">
-          <div className="hidden lg:flex items-center gap-3 rounded-full bg-white/[0.06] border border-white/[0.1] backdrop-blur-xl px-4 py-1.5 font-mono tabular-nums text-zinc-200">
-            <span>{telemetry ? `${telemetry.cpuUsagePercent.toFixed(0)}%` : '—'} CPU</span>
+        <div className="app-no-drag flex items-center gap-4 text-xs font-mono text-zinc-300">
+          <div className="hidden lg:flex items-center gap-3 tabular-nums text-zinc-400">
+            <span>{telemetry ? `${telemetry.cpuUsagePercent.toFixed(0)}% CPU` : '—'}</span>
             {gpu?.available && gpu.tempC != null && (
-              <span className={gpu.thermalThrottling ? 'text-red-400' : 'text-zinc-200'}>
+              <span className={gpu.thermalThrottling ? 'text-red-400' : 'text-zinc-300'}>
                 {Math.round(gpu.tempC)}°C
               </span>
             )}
-            <span>{net?.pingMs != null ? `${net.pingMs}ms` : '—'}</span>
+            <span>{net?.pingMs != null ? `${net.pingMs} ms` : '—'}</span>
           </div>
 
           <button
@@ -1269,24 +1303,27 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
               void onUpdateSettings({ consoleSoundEnabled: next });
               if (next) playConfirmChime(true);
             }}
-            className="h-8 w-8 rounded-full bg-white/[0.06] hover:bg-white/[0.14] border border-white/[0.1] backdrop-blur-xl flex items-center justify-center text-zinc-200 transition cursor-pointer"
+            className="p-1.5 text-zinc-300 hover:text-white transition cursor-pointer"
             title={soundEnabled ? 'Mute Console UI sounds' : 'Enable Console UI sounds'}
           >
-            {soundEnabled ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5 text-zinc-400" />}
+            {soundEnabled ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4 text-zinc-500" />}
           </button>
 
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-white/[0.06] border border-white/[0.1] backdrop-blur-xl px-3.5 py-1.5 font-mono text-zinc-200">
+          <Wifi className={`h-4 w-4 ${net?.pingMs != null ? 'text-emerald-400' : 'text-zinc-500'}`} />
+
+          <span className="inline-flex items-center gap-1.5 tabular-nums text-zinc-300">
             {appState.onBattery ? (
-              <BatteryWarning className="h-3.5 w-3.5 text-amber-400" />
+              <BatteryWarning className="h-4 w-4 text-amber-400" />
             ) : (
-              <BatteryCharging className="h-3.5 w-3.5 text-emerald-400" />
+              <BatteryCharging className="h-4 w-4 text-emerald-400" />
             )}
+            {appState.healthAudit?.displayRefreshHz ? `${appState.healthAudit.displayRefreshHz} Hz · ` : ''}
             {clockText}
           </span>
 
           <button
             onClick={exitToDesktop}
-            className="rounded-full bg-white/[0.1] hover:bg-white/[0.2] border border-white/[0.14] backdrop-blur-xl px-4 py-1.5 text-xs font-medium text-white cursor-pointer transition"
+            className="rounded-full bg-white/[0.08] hover:bg-white/[0.16] border border-white/[0.12] px-4 py-1.5 text-xs font-sans font-medium text-white cursor-pointer transition backdrop-blur-xl"
           >
             Desktop
           </button>
@@ -1434,42 +1471,44 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
                       {PRESET_LABELS[getGamePreset(focusedGame.exeName)]}
                     </span>
                   </button>
-                  <button
-                    onClick={() => void toggleFavoriteGame(focusedGame.exeName)}
-                    className="rounded-full bg-white/[0.08] hover:bg-white/[0.16] active:scale-95 border border-white/[0.14] p-3.5 text-zinc-200 cursor-pointer transition-all duration-200 backdrop-blur-xl"
-                    aria-label={isGameFavorite(focusedGame.exeName) ? 'Unfavorite game' : 'Favorite game'}
-                    title={isGameFavorite(focusedGame.exeName) ? 'Remove from favorites' : 'Pin to favorites'}
-                  >
-                    <Star
-                      className={`h-4 w-4 ${
-                        isGameFavorite(focusedGame.exeName) ? 'fill-amber-400 text-amber-400' : ''
-                      }`}
-                    />
-                  </button>
-                  <button
-                    onClick={() => void pickCoverForGame(focusedGame.exeName)}
-                    className="rounded-full bg-white/[0.08] hover:bg-white/[0.16] active:scale-95 border border-white/[0.14] p-3.5 text-zinc-200 cursor-pointer transition-all duration-200 backdrop-blur-xl"
-                    aria-label="Set custom cover art"
-                    title="Set custom cover art"
-                  >
-                    <ImagePlus className="h-4 w-4" />
-                  </button>
-                  <button
-                    onClick={() => void hideGame(focusedGame.exeName)}
-                    className="rounded-full bg-white/[0.08] hover:bg-white/[0.16] active:scale-95 border border-white/[0.14] p-3.5 text-zinc-200 cursor-pointer transition-all duration-200 backdrop-blur-xl"
-                    aria-label="Hide game"
-                    title="Hide from Console library"
-                  >
-                    <EyeOff className="h-4 w-4" />
-                  </button>
-                  <button
-                    onClick={() => void refreshLibrary()}
-                    className="rounded-full bg-white/[0.08] hover:bg-white/[0.16] active:scale-95 border border-white/[0.14] p-3.5 text-zinc-200 cursor-pointer transition-all duration-200 backdrop-blur-xl"
-                    aria-label="Rescan library"
-                    title="Rescan installed games"
-                  >
-                    <RefreshCw className={`h-4 w-4 ${scanning ? 'animate-spin' : ''}`} />
-                  </button>
+                  <div className="inline-flex items-center gap-0.5 rounded-full bg-white/[0.06] border border-white/[0.1] p-1 backdrop-blur-xl">
+                    <button
+                      onClick={() => void toggleFavoriteGame(focusedGame.exeName)}
+                      className="rounded-full hover:bg-white/[0.12] active:scale-95 p-2.5 text-zinc-200 cursor-pointer transition"
+                      aria-label={isGameFavorite(focusedGame.exeName) ? 'Unfavorite game' : 'Favorite game'}
+                      title={isGameFavorite(focusedGame.exeName) ? 'Remove from favorites' : 'Pin to favorites'}
+                    >
+                      <Star
+                        className={`h-4 w-4 ${
+                          isGameFavorite(focusedGame.exeName) ? 'fill-amber-400 text-amber-400' : ''
+                        }`}
+                      />
+                    </button>
+                    <button
+                      onClick={() => void pickCoverForGame(focusedGame.exeName)}
+                      className="rounded-full hover:bg-white/[0.12] active:scale-95 p-2.5 text-zinc-200 cursor-pointer transition"
+                      aria-label="Set custom cover art"
+                      title="Set custom cover art"
+                    >
+                      <ImagePlus className="h-4 w-4" />
+                    </button>
+                    <button
+                      onClick={() => void hideGame(focusedGame.exeName)}
+                      className="rounded-full hover:bg-white/[0.12] active:scale-95 p-2.5 text-zinc-200 cursor-pointer transition"
+                      aria-label="Hide game"
+                      title="Hide from Console library"
+                    >
+                      <EyeOff className="h-4 w-4" />
+                    </button>
+                    <button
+                      onClick={() => void refreshLibrary()}
+                      className="rounded-full hover:bg-white/[0.12] active:scale-95 p-2.5 text-zinc-200 cursor-pointer transition"
+                      aria-label="Rescan library"
+                      title="Rescan installed games"
+                    >
+                      <RefreshCw className={`h-4 w-4 ${scanning ? 'animate-spin' : ''}`} />
+                    </button>
+                  </div>
                 </div>
               </div>
             ) : (
@@ -1508,20 +1547,22 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
               })}
             </div>
 
-            {/* Floating Frosted-Glass Poster Cover Rail — spatial depth wave */}
-            <div className="cinema-enter-rail rounded-2xl bg-white/[0.045] border border-white/[0.09] backdrop-blur-2xl px-6 py-5 shadow-[0_24px_64px_rgba(0,0,0,0.6)]">
-              <div className="flex items-end gap-5 overflow-x-auto py-4 px-3 no-scrollbar">
+            {/* Free-Floating Poster Cover Rail — spatial depth wave */}
+            <div className="cinema-enter-rail -mx-3">
+              <div className="flex items-end gap-6 overflow-x-auto pt-8 pb-6 px-3 no-scrollbar">
                 {library.map((game, idx) => {
                   const selected = idx === selectedGameIdx;
                   const dist = Math.abs(idx - selectedGameIdx);
                   const coverUrl = resolveCoverUrl(game);
                   const cardAccent = fallbackAccentForTitle(game.title);
+                  const cardAccentCss = rgbStr(cardAccent);
                   const fav = isGameFavorite(game.exeName);
+                  const stats = gameStatsByExe.get(game.exeName.toLowerCase());
                   const depthClasses = selected
-                    ? 'scale-[1.14] -translate-y-3 z-20 ring-2 ring-white opacity-100'
+                    ? 'scale-[1.12] -translate-y-3 z-20 opacity-100'
                     : dist === 1
-                      ? 'scale-[0.98] -translate-y-0.5 z-10 opacity-80 hover:opacity-100 hover:-translate-y-1.5'
-                      : 'scale-[0.92] opacity-55 hover:opacity-90 hover:-translate-y-1';
+                      ? 'scale-[0.97] -translate-y-0.5 z-10 opacity-75 hover:opacity-100 hover:-translate-y-1.5'
+                      : 'scale-[0.93] opacity-55 hover:opacity-90 hover:-translate-y-1';
 
                   return (
                     <div
@@ -1531,9 +1572,9 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
                     >
                       {selected && (
                         <div
-                          className="cinema-focus-aura pointer-events-none absolute -inset-2.5 rounded-2xl blur-xl -z-10"
+                          className="cinema-focus-aura pointer-events-none absolute -inset-3 rounded-3xl blur-2xl -z-10"
                           style={{
-                            background: `rgba(${accentCss}, 0.52)`
+                            background: `rgba(${accentCss}, 0.42)`
                           }}
                         />
                       )}
@@ -1551,14 +1592,15 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
                             void launchGame(game);
                           }
                         }}
-                        className={`group relative block w-36 sm:w-40 aspect-[2/3] rounded-xl overflow-hidden text-left transition-all duration-300 ease-[cubic-bezier(0.34,1.56,0.64,1)] cursor-pointer origin-bottom ${depthClasses}`}
-                        style={
-                          selected
-                            ? {
-                                boxShadow: `0 20px 44px rgba(0,0,0,0.78), 0 0 28px rgba(${accentCss}, 0.45)`
-                              }
-                            : undefined
-                        }
+                        className={`group relative block w-44 sm:w-48 aspect-[2/3] rounded-2xl overflow-hidden text-left transition-all duration-300 ease-[cubic-bezier(0.34,1.56,0.64,1)] cursor-pointer origin-bottom ${depthClasses}`}
+                        style={{
+                          border: selected
+                            ? `2px solid rgb(${accentCss})`
+                            : '1px solid rgba(255,255,255,0.08)',
+                          boxShadow: selected
+                            ? `0 24px 56px rgba(0,0,0,0.72), 0 0 38px rgba(${accentCss}, 0.38)`
+                            : '0 14px 36px rgba(0,0,0,0.48)'
+                        }}
                       >
                         {coverUrl ? (
                           <img
@@ -1569,17 +1611,22 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
                           />
                         ) : (
                           <div
-                            className="absolute inset-0 p-3 flex flex-col justify-between"
+                            className="absolute inset-0"
                             style={{
-                              background: `linear-gradient(155deg, rgba(${rgbStr(cardAccent)}, 0.42) 0%, #141419 55%, #09090b 100%)`
+                              background: `linear-gradient(155deg, rgba(${cardAccentCss}, 0.42) 0%, rgba(${cardAccentCss}, 0.16) 44%, #0d0d10 100%)`
                             }}
                           >
-                            <span className="self-start rounded-full bg-white/10 border border-white/15 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-200">
-                              {game.launcher}
-                            </span>
-                            <div className="text-sm font-bold text-white leading-snug line-clamp-3">
-                              {game.title}
-                            </div>
+                            {/* Layered geometric shapes matching teaser aesthetic */}
+                            <div
+                              className="pointer-events-none absolute -right-10 -top-10 h-36 w-36 rounded-full"
+                              style={{ border: `20px solid rgba(${cardAccentCss}, 0.18)` }}
+                            />
+                            <div
+                              className="pointer-events-none absolute -left-6 bottom-12 h-24 w-24 rounded-2xl rotate-[24deg]"
+                              style={{
+                                background: `linear-gradient(135deg, rgba(${cardAccentCss}, 0.2), transparent)`
+                              }}
+                            />
                           </div>
                         )}
 
@@ -1587,35 +1634,58 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
                         {selected && (
                           <span
                             key={`sheen-${selectedGameIdx}`}
-                            className="cinema-sheen pointer-events-none absolute inset-y-0 left-0 w-2/3 bg-gradient-to-r from-transparent via-white/35 to-transparent"
+                            className="cinema-sheen pointer-events-none absolute inset-y-0 left-0 w-2/3 bg-gradient-to-r from-transparent via-white/30 to-transparent"
                           />
                         )}
 
                         {/* Top edge glass specular sheen */}
-                        <div className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-white/45 to-transparent" />
+                        <div className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-white/40 to-transparent" />
 
-                        {fav && (
-                          <div className="absolute top-2.5 right-2.5 z-10 h-5 w-5 rounded-full bg-black/65 border border-amber-400/40 flex items-center justify-center">
-                            <Star className="h-2.5 w-2.5 fill-amber-400 text-amber-400" />
+                        {/* Bottom scrim for cover readability */}
+                        {coverUrl && (
+                          <div className="absolute inset-0 bg-gradient-to-t from-black/88 via-black/15 to-black/35" />
+                        )}
+
+                        {/* Foreground card layout: store badge + playtime + display title */}
+                        <div className="relative h-full p-4 flex flex-col justify-between">
+                          <div className="flex items-center justify-between gap-2">
+                            <span
+                              className="rounded-full bg-[#09090b]/65 backdrop-blur-md px-2.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider"
+                              style={{
+                                color: selected ? `rgb(${accentCss})` : `rgb(${cardAccentCss})`,
+                                border: `1px solid rgba(${selected ? accentCss : cardAccentCss}, 0.45)`
+                              }}
+                            >
+                              {game.launcher}
+                            </span>
+                            <div className="flex items-center gap-1.5">
+                              {stats && stats.totalPlaytimeSec > 0 && (
+                                <span className="font-mono text-[10px] text-zinc-200/90 drop-shadow">
+                                  {formatPlaytime(stats.totalPlaytimeSec)}
+                                </span>
+                              )}
+                              {fav && (
+                                <Star className="h-3 w-3 fill-amber-400 text-amber-400 drop-shadow" />
+                              )}
+                            </div>
                           </div>
-                        )}
 
-                        {/* Bottom scrim for title */}
-                        {coverUrl && (
-                          <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/10 to-transparent" />
-                        )}
-                        {coverUrl && (
-                          <div className="relative h-full p-3 flex flex-col justify-end">
-                            <div className="text-[11px] font-semibold text-white truncate drop-shadow">
+                          <div>
+                            <div className="font-display text-xl font-bold leading-[1.08] tracking-wide text-white drop-shadow-[0_4px_14px_rgba(0,0,0,0.8)] line-clamp-2">
                               {game.title}
                             </div>
-                            {selected && (
-                              <div className="cinema-pop text-[9px] font-mono uppercase tracking-wider text-zinc-200 mt-0.5">
-                                {g.confirm} to play
-                              </div>
-                            )}
+                            <div
+                              className="mt-1.5 font-mono text-[10px] tracking-wide"
+                              style={{
+                                color: selected ? `rgb(${accentCss})` : 'rgba(212,212,216,0.8)'
+                              }}
+                            >
+                              {selected
+                                ? `${g.confirm} to play`
+                                : PRESET_LABELS[getGamePreset(game.exeName)]}
+                            </div>
                           </div>
-                        )}
+                        </div>
                       </button>
                     </div>
                   );
@@ -1674,38 +1744,38 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
         )}
       </main>
 
-      {/* Subtle Floating Button Prompt Bar */}
-      <footer className="relative z-20 h-12 shrink-0 px-10 flex items-center justify-between text-xs text-zinc-300 border-t border-white/[0.08] bg-[#09090b]/72 backdrop-blur-xl">
+      {/* High-Contrast Floating Controller Prompt Bar */}
+      <footer className="relative z-20 h-14 shrink-0 px-10 lg:px-12 flex items-center justify-between text-[13px] text-zinc-300 bg-gradient-to-t from-[#09090b]/95 via-[#09090b]/65 to-transparent">
         <div className="flex items-center gap-6">
-          <span>
-            <kbd className="inline-flex items-center justify-center min-w-[22px] rounded bg-white/12 px-1.5 py-0.5 font-mono text-[11px] text-white mr-2">
+          <span className="inline-flex items-center gap-2">
+            <kbd className="inline-flex items-center justify-center rounded-full bg-[#f4f4f5] px-2.5 py-0.5 font-mono text-[11px] font-bold text-[#09090b]">
               {g.confirm}
             </kbd>
-            {activeTab === 'library' ? 'Play' : 'Select'}
+            {activeTab === 'library' ? 'Launch' : 'Select'}
           </span>
           {activeTab === 'library' && (
-            <span>
-              <kbd className="inline-flex items-center justify-center min-w-[22px] rounded bg-white/12 px-1.5 py-0.5 font-mono text-[11px] text-white mr-2">
+            <span className="inline-flex items-center gap-2">
+              <kbd className="inline-flex items-center justify-center rounded-full bg-[#f4f4f5] px-2.5 py-0.5 font-mono text-[11px] font-bold text-[#09090b]">
                 {g.actionX}
               </kbd>
-              Profile
+              Cycle Preset
             </span>
           )}
-          <span>
-            <kbd className="inline-flex items-center justify-center min-w-[22px] rounded bg-white/12 px-1.5 py-0.5 font-mono text-[11px] text-white mr-2">
+          <span className="inline-flex items-center gap-2">
+            <kbd className="inline-flex items-center justify-center rounded-full bg-[#f4f4f5] px-2.5 py-0.5 font-mono text-[11px] font-bold text-[#09090b]">
               {g.actionY}
             </kbd>
-            {appState.gamingModeActive ? 'Restore' : 'Engage'}
+            {appState.gamingModeActive ? 'Restore System' : 'Toggle Gaming Mode'}
           </span>
-          <span>
-            <kbd className="inline-flex items-center justify-center min-w-[22px] rounded bg-white/12 px-1.5 py-0.5 font-mono text-[11px] text-white mr-2">
+          <span className="inline-flex items-center gap-2">
+            <kbd className="inline-flex items-center justify-center rounded-full bg-[#f4f4f5] px-2.5 py-0.5 font-mono text-[11px] font-bold text-[#09090b]">
               {g.back}
             </kbd>
             {drawerOpen ? 'Close' : 'Desktop'}
           </span>
         </div>
-        <span>
-          <kbd className="inline-flex items-center justify-center min-w-[22px] rounded bg-white/12 px-1.5 py-0.5 font-mono text-[11px] text-white mr-2">
+        <span className="inline-flex items-center gap-2">
+          <kbd className="inline-flex items-center justify-center rounded-full bg-[#f4f4f5] px-2.5 py-0.5 font-mono text-[11px] font-bold text-[#09090b] uppercase">
             {g.menu}
           </kbd>
           Control Center

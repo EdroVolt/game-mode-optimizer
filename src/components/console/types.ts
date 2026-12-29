@@ -33,6 +33,8 @@ export interface SystemCardItem {
 export interface DrawerActionItem {
   label: string;
   badge?: string;
+  icon?: LucideIcon;
+  enabled?: boolean;
   run: () => Promise<void>;
 }
 

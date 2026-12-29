@@ -10,3 +10,5 @@ npm-debug.log*
 Thumbs.db
 video/node_modules/
 video/out/
+site/node_modules/
+site/dist/
