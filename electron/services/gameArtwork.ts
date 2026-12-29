@@ -262,14 +262,20 @@ function urlExists(url: string, timeoutMs = 3000): Promise<boolean> {
 
 async function searchSteamAppId(title: string): Promise<number | null> {
   const clean = cleanGameTitleForSearch(title);
-  const queries = [clean];
-  const prefixMatch = /^([^:-]+)[-:]\s*/.exec(clean);
+  // Strip hyphens/colons so Steam storesearch does not treat `-` as an exclusion operator
+  const depunct = clean
+    .replace(/[:–—-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const querySet = new Set<string>();
+  if (depunct) querySet.add(depunct);
+  if (clean) querySet.add(clean);
+  const prefixMatch = /^([^:–—-]+)[:–—-]\s*/.exec(clean);
   if (prefixMatch && prefixMatch[1].trim().length >= 3) {
-    queries.push(prefixMatch[1].trim());
+    querySet.add(prefixMatch[1].trim());
   }
 
-  for (const q of queries) {
-    if (!q) continue;
+  for (const q of querySet) {
     const url = `https://store.steampowered.com/api/storesearch/?term=${encodeURIComponent(q)}&l=english&cc=US`;
     const data = (await fetchJson(url, 5000)) as { items?: { id: number; name: string }[] } | null;
     const items = data?.items || [];

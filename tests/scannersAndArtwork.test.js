@@ -161,6 +161,15 @@ test('gameArtwork helpers clean titles and pick accurate Steam store matches', (
     ]),
     208650
   );
+
+  assert.equal(
+    pickBestSteamSearchMatch('Brothers - A Tale of Two Sons', [
+      { id: 225080, name: 'Brothers - A Tale of Two Sons' },
+      { id: 2153350, name: 'Brothers: A Tale of Two Sons Remake' },
+      { id: 2692240, name: 'Brothers: A Tale of Two Sons Remake - Soundtrack' }
+    ]),
+    225080
+  );
 });
 
 
