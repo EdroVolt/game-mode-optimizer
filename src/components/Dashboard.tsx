@@ -25,6 +25,7 @@ import type {
   StandbyPurgeResult,
   TelemetrySnapshot
 } from '../../electron/types';
+import { ActiveSessionInspector } from './ActiveSessionInspector';
 import { SessionComparePanel, SessionTimelineChart } from './SessionAnalytics';
 import { Sparkline } from './Sparkline';
 
@@ -458,6 +459,18 @@ export const Dashboard: React.FC<DashboardProps> = ({
           </div>
         </div>
       </section>
+
+      {active && appState.snapshot && (
+        <ActiveSessionInspector
+          snapshot={appState.snapshot}
+          activePowerPlanName={activePlanName}
+          onResumeSuspended={(exe) => {
+            void window.gameModeApi.resumeSuspendedProcess(exe).then(() => {
+              showToast(`Resumed ${exe}.`);
+            });
+          }}
+        />
+      )}
 
       {toast && (
         <div className="rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] px-3.5 py-2 text-xs text-[var(--text-primary)] inline-flex items-center gap-2">

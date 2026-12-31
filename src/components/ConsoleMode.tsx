@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BatteryCharging,
   BatteryWarning,
@@ -52,11 +52,15 @@ import {
   extractAccentFromImageUrl,
   fallbackAccentForTitle
 } from '../utils/extractDominantColor';
-import { BootIntro } from './BootIntro';
 import { ControlCenterDrawer } from './console/ControlCenterDrawer';
+import { HeroBackdrop } from './console/HeroBackdrop';
 import { LaunchSplash } from './console/LaunchSplash';
 import { PerformanceTab } from './console/PerformanceTab';
 import { SystemTab } from './console/SystemTab';
+
+const BootIntro = lazy(() =>
+  import('./BootIntro').then((m) => ({ default: m.BootIntro }))
+);
 import {
   type ConsoleTab,
   type DrawerActionItem,
@@ -930,6 +934,24 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
               }
             },
             {
+              label: 'Re-fetch Artwork',
+              badge: 'ART',
+              icon: RefreshCw,
+              run: async () => {
+                const assets = await window.gameModeApi.refreshGameArtwork(
+                  focusedGame.title,
+                  focusedGame.appId
+                );
+                setArtCache((prev) => ({ ...prev, [focusedGame.exeName.toLowerCase()]: assets }));
+                playConfirmChime(soundEnabled);
+                showToast(
+                  assets.heroUrl || assets.coverUrl
+                    ? `Updated artwork for ${focusedGame.title}.`
+                    : 'No updated artwork found.'
+                );
+              }
+            },
+            {
               label: 'Hide Game from Library',
               badge: 'HIDE',
               icon: EyeOff,
@@ -939,6 +961,20 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
             }
           ]
         : []),
+      {
+        label: 'Add Custom Game (.exe)',
+        badge: 'ADD',
+        icon: Gamepad2,
+        run: async () => {
+          const exe = await window.gameModeApi.pickGameExecutable();
+          if (!exe) return;
+          if (!appState.settings.watchedGames.some((g) => g.toLowerCase() === exe.toLowerCase())) {
+            await onUpdateSettings({ watchedGames: [...appState.settings.watchedGames, exe] });
+          }
+          playConfirmChime(soundEnabled);
+          showToast(`Added ${exe} to watched games.`);
+        }
+      },
       {
         label: 'Return to Desktop',
         icon: Monitor,
@@ -969,6 +1005,7 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
     appState.settings.enableWindowsDscpQos,
     appState.settings.gamingAudioDeviceId,
     appState.settings.gpuPowerLimitW,
+    appState.settings.watchedGames,
     cycleAudioDevice,
     cycleGpuPowerLimit,
     cycleRefreshRate,
@@ -1176,71 +1213,14 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
   return (
     <div className="relative h-screen w-screen flex flex-col bg-[#09090b] text-zinc-100 select-none overflow-hidden">
       {/* Dual-Layer Full-Bleed Cinema Backdrop + Directional Pan & Ken Burns Drift */}
-      <div className="pointer-events-none fixed inset-0 z-0 overflow-hidden bg-[#09090b]">
-        {heroPrev && (
-          <img
-            key={`prev-${heroPrev}`}
-            src={heroPrev}
-            alt=""
-            className={`absolute inset-0 h-full w-full object-cover object-[50%_22%] cinema-ken-burns transition-opacity duration-700 ${
-              isLibrary ? 'opacity-0' : 'opacity-0'
-            }`}
-          />
-        )}
-        {heroCurr && (
-          <img
-            key={`curr-${heroCurr}`}
-            src={heroCurr}
-            alt=""
-            onError={() => handleHeroImgError(heroCurr)}
-            className={`absolute inset-0 h-full w-full object-cover object-[50%_22%] transition-opacity duration-700 ${
-              isLibrary ? heroPanAnim : 'opacity-25 blur-sm cinema-ken-burns'
-            }`}
-          />
-        )}
-
-        {/* Drifting Ambient Accent Orbs */}
-        <div
-          className="cinema-orb-a absolute -left-24 top-[10%] h-[460px] w-[460px] rounded-full blur-[110px] transition-colors duration-700"
-          style={{
-            backgroundColor: `rgba(${accentCss}, ${isLibrary ? 0.32 : 0.12})`
-          }}
-        />
-        <div
-          className="cinema-orb-b absolute right-[4%] -top-20 h-[420px] w-[420px] rounded-full blur-[120px] transition-colors duration-700"
-          style={{
-            backgroundColor: `rgba(${accentCss}, ${isLibrary ? 0.2 : 0.08})`
-          }}
-        />
-
-        {/* Dynamic Ambient Accent Glow extracted from focused game art */}
-        <div
-          className="absolute inset-0 transition-all duration-700"
-          style={{
-            background: `radial-gradient(ellipse 70% 58% at 22% 40%, rgba(${accentCss}, ${
-              isLibrary ? 0.3 : 0.14
-            }) 0%, transparent 68%), radial-gradient(ellipse 55% 45% at 80% 22%, rgba(${accentCss}, ${
-              isLibrary ? 0.18 : 0.07
-            }) 0%, transparent 65%)`
-          }}
-        />
-
-        {/* Cinema Vignettes — crisp upper stage, dark legible bottom & left edge */}
-        <div
-          className="absolute inset-0 transition-opacity duration-500"
-          style={{
-            background: isLibrary
-              ? 'linear-gradient(180deg, rgba(9,9,11,0.34) 0%, rgba(9,9,11,0.08) 34%, rgba(9,9,11,0.72) 72%, rgba(9,9,11,0.97) 100%)'
-              : 'linear-gradient(180deg, rgba(9,9,11,0.72) 0%, rgba(9,9,11,0.88) 100%)'
-          }}
-        />
-        <div
-          className="absolute inset-0"
-          style={{
-            background: 'linear-gradient(90deg, rgba(9,9,11,0.86) 0%, rgba(9,9,11,0.34) 45%, rgba(9,9,11,0.14) 100%)'
-          }}
-        />
-      </div>
+      <HeroBackdrop
+        heroPrev={heroPrev}
+        heroCurr={heroCurr}
+        isLibrary={isLibrary}
+        heroPanAnim={heroPanAnim}
+        accentCss={accentCss}
+        onHeroError={handleHeroImgError}
+      />
 
       {/* Minimal Editorial Top Bar */}
       <header className="relative z-20 cinema-enter-top app-drag h-[72px] shrink-0 px-10 lg:px-12 flex items-center justify-between">
@@ -1887,6 +1867,7 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
       {drawerOpen && (
         <ControlCenterDrawer
           telemetry={telemetry}
+          snapshot={appState.gamingModeActive ? appState.snapshot : null}
           drawerActions={drawerActions}
           drawerIdx={drawerIdx}
           backLabel={g.back}
@@ -1894,6 +1875,11 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
           controllerGlyphs={controller.glyphs}
           isAdmin={appState.isAdmin}
           onSelectIdx={setDrawerIdx}
+          onResumeSuspended={(exe) => {
+            void window.gameModeApi.resumeSuspendedProcess(exe).then(() => {
+              showToast(`Resumed ${exe}.`);
+            });
+          }}
           onClose={() => {
             playBackTick(soundEnabled);
             setDrawerOpen(false);
@@ -1912,11 +1898,13 @@ export const ConsoleMode: React.FC<ConsoleModeProps> = ({
       )}
 
       {showBoot && (
-        <BootIntro
-          variant="console"
-          soundEnabled={soundEnabled}
-          onComplete={handleConsoleBootComplete}
-        />
+        <Suspense fallback={null}>
+          <BootIntro
+            variant="console"
+            soundEnabled={soundEnabled}
+            onComplete={handleConsoleBootComplete}
+          />
+        </Suspense>
       )}
     </div>
   );

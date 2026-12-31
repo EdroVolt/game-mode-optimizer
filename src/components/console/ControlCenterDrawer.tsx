@@ -1,9 +1,10 @@
 import React from 'react';
-import type { TelemetrySnapshot } from '../../../electron/types';
+import type { SessionSnapshot, TelemetrySnapshot } from '../../../electron/types';
 import type { DrawerActionItem } from './types';
 
 interface ControlCenterDrawerProps {
   telemetry: TelemetrySnapshot | null;
+  snapshot?: SessionSnapshot | null;
   drawerActions: DrawerActionItem[];
   drawerIdx: number;
   backLabel: string;
@@ -11,11 +12,13 @@ interface ControlCenterDrawerProps {
   controllerGlyphs: string;
   isAdmin: boolean;
   onSelectIdx: (idx: number) => void;
+  onResumeSuspended?: (exe: string) => void;
   onClose: () => void;
 }
 
 export const ControlCenterDrawer: React.FC<ControlCenterDrawerProps> = ({
   telemetry,
+  snapshot,
   drawerActions,
   drawerIdx,
   backLabel,
@@ -23,6 +26,7 @@ export const ControlCenterDrawer: React.FC<ControlCenterDrawerProps> = ({
   controllerGlyphs,
   isAdmin,
   onSelectIdx,
+  onResumeSuspended,
   onClose
 }) => {
   const gpu = telemetry?.gpu;
@@ -103,6 +107,50 @@ export const ControlCenterDrawer: React.FC<ControlCenterDrawerProps> = ({
               </div>
             </div>
           </div>
+
+          {/* Active Session Tweaks Summary */}
+          {snapshot?.active &&
+            (snapshot.timerResolutionActiveMs > 0 ||
+              (snapshot.appliedDscpPolicies?.length ?? 0) > 0 ||
+              (snapshot.stoppedServices?.length ?? 0) > 0 ||
+              (snapshot.suspendedProcesses?.length ?? 0) > 0) && (
+              <div className="rounded-xl bg-[#09090b]/55 border border-white/[0.08] p-3 space-y-2">
+                <div className="font-mono text-[10px] tracking-wider text-emerald-400 uppercase">
+                  Active Tweaks
+                </div>
+                <div className="flex flex-wrap gap-1.5 text-[10px] font-mono text-zinc-300">
+                  {snapshot.timerResolutionActiveMs > 0 && (
+                    <span className="rounded bg-white/[0.06] px-2 py-0.5">
+                      {snapshot.timerResolutionActiveMs}ms timer
+                    </span>
+                  )}
+                  {(snapshot.appliedDscpPolicies?.length ?? 0) > 0 && (
+                    <span className="rounded bg-white/[0.06] px-2 py-0.5">
+                      DSCP 46 ({snapshot.appliedDscpPolicies.length})
+                    </span>
+                  )}
+                  {(snapshot.stoppedServices?.length ?? 0) > 0 && (
+                    <span className="rounded bg-white/[0.06] px-2 py-0.5">
+                      {snapshot.stoppedServices.length} svc paused
+                    </span>
+                  )}
+                </div>
+                {snapshot.suspendedProcesses?.length > 0 && onResumeSuspended && (
+                  <div className="flex flex-wrap gap-1.5 pt-1">
+                    {snapshot.suspendedProcesses.map((exe) => (
+                      <button
+                        key={exe}
+                        type="button"
+                        onClick={() => onResumeSuspended(exe)}
+                        className="rounded-md border border-emerald-500/30 bg-emerald-500/10 hover:bg-emerald-500/20 px-2 py-0.5 font-mono text-[10px] text-emerald-300 cursor-pointer transition"
+                      >
+                        Resume {exe}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
 
           {/* Action Rows */}
           <div className="space-y-1.5">

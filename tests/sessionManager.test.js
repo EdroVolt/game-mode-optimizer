@@ -467,3 +467,73 @@ test('SessionManager restoreSession waits for in-flight engage before restoring'
   }
 });
 
+test('SessionManager v8.1 supports per-app resume, battery unplug auto-restore, and thermal step-down', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gm-v81-guardrails-'));
+  try {
+    const calls = [];
+    const mockState = makeBaseMockState();
+    const manager = new SessionManager(tmpDir, {
+      adapter: {
+        ...createMockAdapter(mockState),
+        suspendProcessesByNames: async () => ({ affected: ['Spotify.exe', 'Discord.exe'], failed: [] }),
+        resumeProcessesByNames: async (names) => {
+          calls.push(`resume:${names.join(',')}`);
+          return { affected: names, failed: [] };
+        },
+        setMaxProcessorState: async (guid, pct) => {
+          calls.push(`maxCpu:${guid}:${pct}`);
+          return true;
+        }
+      }
+    });
+    await manager.init();
+    manager.updateSettings({
+      autoThermalStepDown: true,
+      autoRestoreOnBatteryUnplug: true
+    });
+
+    await manager.engageGamingMode('manual', 'cs2.exe');
+    assert.deepEqual(manager.getState().snapshot.suspendedProcesses, ['Spotify.exe', 'Discord.exe']);
+
+    const afterResume = await manager.resumeSuspendedProcess('Spotify.exe');
+    assert.deepEqual(afterResume.snapshot.suspendedProcesses, ['Discord.exe']);
+    assert.ok(calls.includes('resume:Spotify.exe'));
+
+    const throttledSample = {
+      timestamp: Date.now(),
+      cpuUsagePercent: 60,
+      cpuModel: 'Test',
+      cpuCores: 8,
+      ramUsedMB: 8000,
+      ramTotalMB: 16384,
+      ramPercent: 48.8,
+      gpu: {
+        available: true,
+        name: 'Test GPU',
+        usagePercent: 99,
+        vramUsedMB: 4096,
+        vramTotalMB: 8192,
+        tempC: 91,
+        powerDrawW: 110,
+        clockMHz: 1500,
+        thermalThrottling: true,
+        powerThrottling: false
+      },
+      network: null,
+      fps: null,
+      activePowerPlan: null
+    };
+    for (let i = 0; i < 20; i++) {
+      manager.recordTelemetrySample(throttledSample);
+    }
+    await new Promise((r) => setTimeout(r, 20));
+    assert.ok(calls.some((c) => c.endsWith(':99')));
+
+    manager.setOnBattery(true);
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(manager.getState().gamingModeActive, false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+

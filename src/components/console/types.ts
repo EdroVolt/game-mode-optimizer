@@ -8,7 +8,7 @@ export type LibraryFilter = 'all' | 'favorites' | 'recent';
 export interface LibraryEntry {
   title: string;
   exeName: string;
-  launcher: 'Steam' | 'Epic' | 'Riot' | 'EA' | 'Ubisoft' | 'Xbox' | 'GOG' | 'Custom';
+  launcher: 'Steam' | 'Epic' | 'Riot' | 'EA' | 'Ubisoft' | 'Xbox' | 'GOG' | 'Battle.net' | 'Custom';
   launchUri: string | null;
   exePath: string | null;
   appId: string | null;

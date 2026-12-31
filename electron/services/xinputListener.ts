@@ -41,13 +41,17 @@ public static class XInputChord {
   [DllImport("xinput1_4.dll")]
   private static extern int XInputGetState(int dwUserIndex, out XINPUT_STATE pState);
 
-  public static bool IsChordPressed() {
+  public static bool IsChordPressed(out bool anyConnected) {
     const ushort CHORD = 0x0100 | 0x0200 | 0x0010; // LB + RB + Start
+    anyConnected = false;
     for (int i = 0; i < 4; i++) {
       XINPUT_STATE st;
       try {
-        if (XInputGetState(i, out st) == 0 && (st.Gamepad.wButtons & CHORD) == CHORD) {
-          return true;
+        if (XInputGetState(i, out st) == 0) {
+          anyConnected = true;
+          if ((st.Gamepad.wButtons & CHORD) == CHORD) {
+            return true;
+          }
         }
       } catch {}
     }
@@ -57,13 +61,18 @@ public static class XInputChord {
 "@
 $wasPressed = $false
 while ($true) {
-  $pressed = [XInputChord]::IsChordPressed()
+  $connected = $false
+  $pressed = [XInputChord]::IsChordPressed([ref]$connected)
   if ($pressed -and -not $wasPressed) {
     [Console]::Out.WriteLine("SUMMON")
     [Console]::Out.Flush()
   }
   $wasPressed = $pressed
-  Start-Sleep -Milliseconds 250
+  if ($connected) {
+    Start-Sleep -Milliseconds 250
+  } else {
+    Start-Sleep -Milliseconds 1500
+  }
 }
 `.trim();
 

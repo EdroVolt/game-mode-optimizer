@@ -1,6 +1,8 @@
 import fs from 'fs';
 import path from 'path';
 import type { AppSettings } from '../types';
+import { writeFileAtomicSync } from './atomicFs';
+import { sanitizeSettingsPatch } from './settingsSanitizer';
 
 export const PORTABLE_BUNDLE_FILENAME = 'gamemode-portable-bundle.json';
 
@@ -55,7 +57,9 @@ const PORTABLE_KEYS: (keyof AppSettings)[] = [
   'customProfiles',
   'activeCustomProfileId',
   'processRules',
-  'cacheAutoCleanDays'
+  'cacheAutoCleanDays',
+  'autoThermalStepDown',
+  'autoRestoreOnBatteryUnplug'
 ];
 
 export interface PortableProfileBundle {
@@ -92,12 +96,14 @@ export function mergePortableBundle(
   }
 
   const incoming = raw.settings as Record<string, unknown>;
-  const patch: Partial<AppSettings> = {};
+  const rawPatch: Partial<AppSettings> = {};
   for (const key of PORTABLE_KEYS) {
     if (incoming[key] !== undefined) {
-      (patch as Record<string, unknown>)[key] = incoming[key];
+      (rawPatch as Record<string, unknown>)[key] = incoming[key];
     }
   }
+
+  const patch = sanitizeSettingsPatch(rawPatch, { allowMachineLocal: false });
 
   // Always preserve machine-local fields
   patch.presentMonPath = current.presentMonPath;
@@ -117,7 +123,7 @@ export function writePortableBundleToFolder(
     }
     const bundle = buildPortableBundle(settings, appVersion);
     const filePath = path.join(folderPath, PORTABLE_BUNDLE_FILENAME);
-    fs.writeFileSync(filePath, JSON.stringify(bundle, null, 2), 'utf8');
+    writeFileAtomicSync(filePath, JSON.stringify(bundle, null, 2));
     return {
       ok: true,
       path: filePath,

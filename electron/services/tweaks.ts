@@ -13,6 +13,7 @@ import type {
   ShaderCacheCleanResult,
   SystemHealthAudit
 } from '../types';
+import { UUID_RE } from './settingsSanitizer';
 
 const execFileAsync = promisify(execFile);
 
@@ -123,8 +124,9 @@ export async function listPowerPlans(): Promise<PowerPlanInfo[]> {
 }
 
 export async function setPowerPlan(guid: string): Promise<boolean> {
+  if (typeof guid !== 'string' || !UUID_RE.test(guid.trim())) return false;
   try {
-    await execFileAsync('powercfg', ['/setactive', guid], {
+    await execFileAsync('powercfg', ['/setactive', guid.trim()], {
       windowsHide: true,
       timeout: 5000
     });

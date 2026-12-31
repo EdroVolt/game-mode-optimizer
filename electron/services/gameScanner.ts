@@ -55,6 +55,16 @@ export function inferLauncherFromPath(installPath: string): DiscoveredGame['laun
   if (lower.includes('ubisoft')) return 'Ubisoft';
   if (lower.includes('xboxgames')) return 'Xbox';
   if (lower.includes('gog')) return 'GOG';
+  if (
+    lower.includes('battle.net') ||
+    lower.includes('overwatch') ||
+    lower.includes('diablo') ||
+    lower.includes('world of warcraft') ||
+    lower.includes('hearthstone') ||
+    lower.includes('call of duty')
+  ) {
+    return 'Battle.net';
+  }
   return 'Custom';
 }
 
@@ -172,7 +182,66 @@ export function pickMainGameExecutable(
   return { exeName: pool[0].file, exePath: pool[0].full };
 }
 
-function scanSteamGames(found: DiscoveredGame[]): void {
+async function pathExists(p: string): Promise<boolean> {
+  try {
+    await fs.promises.access(p);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function collectExesAsync(
+  dir: string,
+  depth: number,
+  results: { file: string; full: string; size: number }[]
+): Promise<void> {
+  if (depth < 0) return;
+  let entries: fs.Dirent[];
+  try {
+    entries = await fs.promises.readdir(dir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+
+  for (const entry of entries) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      if (depth > 0 && !SKIP_DIR_PATTERN.test(entry.name)) {
+        await collectExesAsync(full, depth - 1, results);
+      }
+    } else if (entry.isFile() && entry.name.toLowerCase().endsWith('.exe')) {
+      if (SKIP_EXE_PATTERNS.some((re) => re.test(entry.name))) continue;
+      try {
+        const stat = await fs.promises.stat(full);
+        if (stat.size > 200 * 1024) {
+          results.push({ file: entry.name, full, size: stat.size });
+        }
+      } catch {
+        // Skip unreadable files
+      }
+    }
+  }
+}
+
+async function pickMainGameExecutableAsync(
+  installDir: string
+): Promise<{ exeName: string; exePath: string } | null> {
+  if (!(await pathExists(installDir))) return null;
+  const candidates: { file: string; full: string; size: number }[] = [];
+  await collectExesAsync(installDir, 3, candidates);
+  if (candidates.length === 0) return null;
+
+  const shipping = candidates.find((c) => /win64-shipping\.exe$/i.test(c.file));
+  if (shipping) return { exeName: shipping.file, exePath: shipping.full };
+
+  const substantial = candidates.filter((c) => c.size >= 500 * 1024);
+  const pool = substantial.length > 0 ? substantial : candidates;
+  pool.sort((a, b) => b.size - a.size);
+  return { exeName: pool[0].file, exePath: pool[0].full };
+}
+
+async function scanSteamGames(found: DiscoveredGame[]): Promise<void> {
   const defaultSteamDirs = [
     'C:\\Program Files (x86)\\Steam',
     'C:\\Program Files\\Steam'
@@ -180,12 +249,12 @@ function scanSteamGames(found: DiscoveredGame[]): void {
 
   const libraries = new Set<string>();
   for (const dir of defaultSteamDirs) {
-    if (fs.existsSync(dir)) {
+    if (await pathExists(dir)) {
       libraries.add(dir);
       const vdfPath = path.join(dir, 'steamapps', 'libraryfolders.vdf');
-      if (fs.existsSync(vdfPath)) {
+      if (await pathExists(vdfPath)) {
         try {
-          const text = fs.readFileSync(vdfPath, 'utf8');
+          const text = await fs.promises.readFile(vdfPath, 'utf8');
           for (const lib of parseSteamLibraryFolders(text)) {
             libraries.add(lib);
           }
@@ -198,21 +267,21 @@ function scanSteamGames(found: DiscoveredGame[]): void {
 
   for (const lib of libraries) {
     const steamapps = path.join(lib, 'steamapps');
-    if (!fs.existsSync(steamapps)) continue;
+    if (!(await pathExists(steamapps))) continue;
     let files: string[];
     try {
-      files = fs.readdirSync(steamapps).filter((f) => /^appmanifest_\d+\.acf$/i.test(f));
+      files = (await fs.promises.readdir(steamapps)).filter((f) => /^appmanifest_\d+\.acf$/i.test(f));
     } catch {
       continue;
     }
 
     for (const file of files) {
       try {
-        const text = fs.readFileSync(path.join(steamapps, file), 'utf8');
+        const text = await fs.promises.readFile(path.join(steamapps, file), 'utf8');
         const manifest = parseSteamAcfManifest(text);
         if (!manifest) continue;
         const installDir = path.join(steamapps, 'common', manifest.installDir);
-        const picked = pickMainGameExecutable(installDir);
+        const picked = await pickMainGameExecutableAsync(installDir);
         if (picked) {
           found.push({
             title: manifest.name,
@@ -231,20 +300,20 @@ function scanSteamGames(found: DiscoveredGame[]): void {
   }
 }
 
-function scanEpicGames(found: DiscoveredGame[]): void {
+async function scanEpicGames(found: DiscoveredGame[]): Promise<void> {
   const manifestsDir = 'C:\\ProgramData\\Epic\\EpicGamesLauncher\\Data\\Manifests';
-  if (!fs.existsSync(manifestsDir)) return;
+  if (!(await pathExists(manifestsDir))) return;
 
   let files: string[];
   try {
-    files = fs.readdirSync(manifestsDir).filter((f) => f.toLowerCase().endsWith('.item'));
+    files = (await fs.promises.readdir(manifestsDir)).filter((f) => f.toLowerCase().endsWith('.item'));
   } catch {
     return;
   }
 
   for (const file of files) {
     try {
-      const raw = JSON.parse(fs.readFileSync(path.join(manifestsDir, file), 'utf8')) as {
+      const raw = JSON.parse(await fs.promises.readFile(path.join(manifestsDir, file), 'utf8')) as {
         DisplayName?: string;
         InstallLocation?: string;
         LaunchExecutable?: string;
@@ -256,7 +325,7 @@ function scanEpicGames(found: DiscoveredGame[]): void {
             exeName: path.basename(raw.LaunchExecutable),
             exePath: path.join(raw.InstallLocation, raw.LaunchExecutable)
           }
-        : pickMainGameExecutable(raw.InstallLocation);
+        : await pickMainGameExecutableAsync(raw.InstallLocation);
       if (picked && picked.exeName.toLowerCase().endsWith('.exe')) {
         found.push({
           title: raw.DisplayName,
@@ -266,7 +335,7 @@ function scanEpicGames(found: DiscoveredGame[]): void {
           launchUri: raw.AppName
             ? `com.epicgames.launcher://apps/${encodeURIComponent(raw.AppName)}?action=launch&silent=true`
             : null,
-          exePath: fs.existsSync(picked.exePath) ? picked.exePath : null
+          exePath: (await pathExists(picked.exePath)) ? picked.exePath : null
         });
       }
     } catch {
@@ -275,7 +344,7 @@ function scanEpicGames(found: DiscoveredGame[]): void {
   }
 }
 
-function scanRiotGames(found: DiscoveredGame[]): void {
+async function scanRiotGames(found: DiscoveredGame[]): Promise<void> {
   const knownRiot: { dir: string; title: string; exe: string }[] = [
     { dir: 'C:\\Riot Games\\VALORANT\\live', title: 'VALORANT', exe: 'VALORANT-Win64-Shipping.exe' },
     { dir: 'C:\\Riot Games\\League of Legends', title: 'League of Legends', exe: 'League of Legends.exe' },
@@ -284,7 +353,7 @@ function scanRiotGames(found: DiscoveredGame[]): void {
   ];
 
   for (const g of knownRiot) {
-    if (fs.existsSync(g.dir)) {
+    if (await pathExists(g.dir)) {
       const candidate = path.join(g.dir, g.exe);
       found.push({
         title: g.title,
@@ -292,7 +361,7 @@ function scanRiotGames(found: DiscoveredGame[]): void {
         launcher: 'Riot',
         installDir: g.dir,
         launchUri: null,
-        exePath: fs.existsSync(candidate) ? candidate : null
+        exePath: (await pathExists(candidate)) ? candidate : null
       });
     }
   }
@@ -318,13 +387,13 @@ export function parseGogInfoJson(
   }
 }
 
-function scanXboxGames(found: DiscoveredGame[]): void {
+async function scanXboxGames(found: DiscoveredGame[]): Promise<void> {
   const roots = ['C:\\XboxGames', 'D:\\XboxGames'];
   for (const root of roots) {
-    if (!fs.existsSync(root)) continue;
+    if (!(await pathExists(root))) continue;
     let entries: fs.Dirent[];
     try {
-      entries = fs.readdirSync(root, { withFileTypes: true });
+      entries = await fs.promises.readdir(root, { withFileTypes: true });
     } catch {
       continue;
     }
@@ -332,8 +401,8 @@ function scanXboxGames(found: DiscoveredGame[]): void {
       if (!entry.isDirectory()) continue;
       const baseDir = path.join(root, entry.name);
       const contentDir = path.join(baseDir, 'Content');
-      const scanDir = fs.existsSync(contentDir) ? contentDir : baseDir;
-      const picked = pickMainGameExecutable(scanDir);
+      const scanDir = (await pathExists(contentDir)) ? contentDir : baseDir;
+      const picked = await pickMainGameExecutableAsync(scanDir);
       if (picked) {
         found.push({
           title: entry.name,
@@ -348,17 +417,17 @@ function scanXboxGames(found: DiscoveredGame[]): void {
   }
 }
 
-function scanGogGames(found: DiscoveredGame[]): void {
+async function scanGogGames(found: DiscoveredGame[]): Promise<void> {
   const roots = [
     'C:\\Program Files (x86)\\GOG Galaxy\\Games',
     'C:\\GOG Games',
     'D:\\GOG Games'
   ];
   for (const root of roots) {
-    if (!fs.existsSync(root)) continue;
+    if (!(await pathExists(root))) continue;
     let entries: fs.Dirent[];
     try {
-      entries = fs.readdirSync(root, { withFileTypes: true });
+      entries = await fs.promises.readdir(root, { withFileTypes: true });
     } catch {
       continue;
     }
@@ -367,7 +436,7 @@ function scanGogGames(found: DiscoveredGame[]): void {
       const dir = path.join(root, entry.name);
       let infoFiles: string[];
       try {
-        infoFiles = fs.readdirSync(dir).filter((f) => /^goggame-\d+\.info$/i.test(f));
+        infoFiles = (await fs.promises.readdir(dir)).filter((f) => /^goggame-\d+\.info$/i.test(f));
       } catch {
         continue;
       }
@@ -375,10 +444,10 @@ function scanGogGames(found: DiscoveredGame[]): void {
       let added = false;
       for (const infoFile of infoFiles) {
         try {
-          const parsed = parseGogInfoJson(fs.readFileSync(path.join(dir, infoFile), 'utf8'));
+          const parsed = parseGogInfoJson(await fs.promises.readFile(path.join(dir, infoFile), 'utf8'));
           if (!parsed) continue;
           const exePath = parsed.exeRelPath ? path.join(dir, parsed.exeRelPath) : null;
-          if (exePath && fs.existsSync(exePath) && exePath.toLowerCase().endsWith('.exe')) {
+          if (exePath && (await pathExists(exePath)) && exePath.toLowerCase().endsWith('.exe')) {
             found.push({
               title: parsed.name,
               exeName: path.basename(exePath),
@@ -396,7 +465,7 @@ function scanGogGames(found: DiscoveredGame[]): void {
       }
 
       if (!added) {
-        const picked = pickMainGameExecutable(dir);
+        const picked = await pickMainGameExecutableAsync(dir);
         if (picked) {
           found.push({
             title: entry.name,
@@ -412,15 +481,11 @@ function scanGogGames(found: DiscoveredGame[]): void {
   }
 }
 
-function getExistingDriveRoots(): string[] {
+async function getExistingDriveRootsAsync(): Promise<string[]> {
   const roots: string[] = [];
   for (let code = 67; code <= 90; code++) {
     const root = `${String.fromCharCode(code)}:\\`;
-    try {
-      if (fs.existsSync(root)) roots.push(root);
-    } catch {
-      // Skip inaccessible drives
-    }
+    if (await pathExists(root)) roots.push(root);
   }
   return roots;
 }
@@ -434,7 +499,7 @@ function scanRegistryGames(found: DiscoveredGame[]): Promise<void> {
     "  'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*'",
     ")",
     "$items = Get-ItemProperty $paths -ErrorAction SilentlyContinue |",
-    "  Where-Object { $_.DisplayName -and $_.InstallLocation -and ($_.InstallLocation -match 'windows_games|Epic Games|EpicGames|EA Games|Origin Games|Ubisoft Game Launcher[\\\\/]games|Riot Games|SteamLibrary|GOG|XboxGames|\\\\games\\\\') } |",
+    "  Where-Object { $_.DisplayName -and $_.InstallLocation -and ($_.InstallLocation -match 'windows_games|Epic Games|EpicGames|EA Games|Origin Games|Ubisoft Game Launcher[\\\\/]games|Riot Games|SteamLibrary|GOG|XboxGames|Battle\\.net|Overwatch|Diablo|World of Warcraft|Hearthstone|\\\\games\\\\') } |",
     "  Select-Object DisplayName, InstallLocation",
     "if ($items) { $items | ConvertTo-Json -Compress } else { '[]' }"
   ].join('\n');
@@ -445,7 +510,7 @@ function scanRegistryGames(found: DiscoveredGame[]): Promise<void> {
       'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded],
       { timeout: 8000, windowsHide: true, maxBuffer: 2 * 1024 * 1024 },
-      (err, stdout) => {
+      async (err, stdout) => {
         if (err || !stdout) {
           resolve();
           return;
@@ -453,10 +518,10 @@ function scanRegistryGames(found: DiscoveredGame[]): Promise<void> {
         const entries = parseRegistryUninstallJson(stdout);
         for (const entry of entries) {
           const normalizedDir = entry.installLocation.replace(/\//g, '\\').replace(/\\+$/, '');
-          if (!fs.existsSync(normalizedDir)) continue;
+          if (!(await pathExists(normalizedDir))) continue;
           const launcher = inferLauncherFromPath(normalizedDir);
           if (launcher === 'Steam') continue; // Steam ACF scan has richer appId + launchUri
-          const picked = pickMainGameExecutable(normalizedDir);
+          const picked = await pickMainGameExecutableAsync(normalizedDir);
           if (!picked) continue;
           found.push({
             title: entry.displayName,
@@ -473,8 +538,8 @@ function scanRegistryGames(found: DiscoveredGame[]): Promise<void> {
   });
 }
 
-function scanAdditionalGameFolders(found: DiscoveredGame[]): void {
-  const driveRoots = getExistingDriveRoots();
+async function scanAdditionalGameFolders(found: DiscoveredGame[]): Promise<void> {
+  const driveRoots = await getExistingDriveRootsAsync();
   const containerDirs: { dir: string; launcher: DiscoveredGame['launcher'] }[] = [];
 
   for (const root of driveRoots) {
@@ -496,10 +561,10 @@ function scanAdditionalGameFolders(found: DiscoveredGame[]): void {
   const skipContainers = new Set(['epicgames', 'riot games', 'riot client', 'gamesave', 'steamlibrary']);
 
   for (const { dir, launcher } of containerDirs) {
-    if (!fs.existsSync(dir)) continue;
+    if (!(await pathExists(dir))) continue;
     let entries: fs.Dirent[];
     try {
-      entries = fs.readdirSync(dir, { withFileTypes: true });
+      entries = await fs.promises.readdir(dir, { withFileTypes: true });
     } catch {
       continue;
     }
@@ -508,7 +573,7 @@ function scanAdditionalGameFolders(found: DiscoveredGame[]): void {
       if (!entry.isDirectory()) continue;
       if (skipContainers.has(entry.name.toLowerCase())) continue;
       const fullDir = path.join(dir, entry.name);
-      const picked = pickMainGameExecutable(fullDir);
+      const picked = await pickMainGameExecutableAsync(fullDir);
       if (!picked) continue;
 
       const inferred = launcher === 'Custom' ? inferLauncherFromPath(fullDir) : launcher;
@@ -524,15 +589,66 @@ function scanAdditionalGameFolders(found: DiscoveredGame[]): void {
   }
 }
 
+async function scanBattleNetGames(found: DiscoveredGame[]): Promise<void> {
+  const knownTitles = [
+    { dir: 'Overwatch', title: 'Overwatch 2', exe: 'Overwatch.exe' },
+    { dir: 'Diablo IV', title: 'Diablo IV', exe: 'Diablo IV.exe' },
+    { dir: 'Hearthstone', title: 'Hearthstone', exe: 'Hearthstone.exe' },
+    { dir: 'World of Warcraft', title: 'World of Warcraft', exe: 'Wow.exe' },
+    { dir: 'Call of Duty', title: 'Call of Duty', exe: 'cod.exe' }
+  ];
+  const driveRoots = await getExistingDriveRootsAsync();
+  const baseDirs: string[] = [];
+  for (const root of driveRoots) {
+    baseDirs.push(
+      path.join(root, 'Program Files (x86)'),
+      path.join(root, 'Program Files'),
+      path.join(root, 'Battle.net'),
+      path.join(root, 'Games')
+    );
+  }
+
+  for (const base of baseDirs) {
+    for (const item of knownTitles) {
+      const gameDir = path.join(base, item.dir);
+      if (!(await pathExists(gameDir))) continue;
+      const directExe = path.join(gameDir, item.exe);
+      if (await pathExists(directExe)) {
+        found.push({
+          title: item.title,
+          exeName: item.exe,
+          launcher: 'Battle.net',
+          installDir: gameDir,
+          launchUri: null,
+          exePath: directExe
+        });
+      } else {
+        const picked = await pickMainGameExecutableAsync(gameDir);
+        if (picked) {
+          found.push({
+            title: item.title,
+            exeName: picked.exeName,
+            launcher: 'Battle.net',
+            installDir: gameDir,
+            launchUri: null,
+            exePath: picked.exePath
+          });
+        }
+      }
+    }
+  }
+}
+
 export async function scanInstalledGames(): Promise<DiscoveredGame[]> {
   const discovered: DiscoveredGame[] = [];
-  scanSteamGames(discovered);
-  scanEpicGames(discovered);
+  await scanSteamGames(discovered);
+  await scanEpicGames(discovered);
   await scanRegistryGames(discovered);
-  scanRiotGames(discovered);
-  scanXboxGames(discovered);
-  scanGogGames(discovered);
-  scanAdditionalGameFolders(discovered);
+  await scanRiotGames(discovered);
+  await scanBattleNetGames(discovered);
+  await scanXboxGames(discovered);
+  await scanGogGames(discovered);
+  await scanAdditionalGameFolders(discovered);
 
   // Dedupe by exeName AND normalized title (preferring Win64-Shipping.exe, Steam appId, launchUri, cleaner launcher)
   const scoreItem = (item: DiscoveredGame): number =>
@@ -563,7 +679,18 @@ export async function scanInstalledGames(): Promise<DiscoveredGame[]> {
 }
 
 const STEAM_ART_MAX_BYTES = 5 * 1024 * 1024;
+const STEAM_ART_CACHE_MAX = 60;
 const steamArtworkCache = new Map<string, GameArtworkAssets>();
+
+function setSteamArtworkCache(appId: string, assets: GameArtworkAssets): void {
+  if (steamArtworkCache.has(appId)) {
+    steamArtworkCache.delete(appId);
+  } else if (steamArtworkCache.size >= STEAM_ART_CACHE_MAX) {
+    const oldest = steamArtworkCache.keys().next().value;
+    if (oldest !== undefined) steamArtworkCache.delete(oldest);
+  }
+  steamArtworkCache.set(appId, assets);
+}
 
 function collectFilesLimited(dir: string, depth: number, out: string[]): void {
   if (depth < 0) return;
@@ -688,6 +815,6 @@ export function resolveSteamArtworkDataUrls(appId: string): GameArtworkAssets {
     coverUrl: fileToDataUrl(coverPath),
     logoUrl: fileToDataUrl(logoPath)
   };
-  steamArtworkCache.set(appId, assets);
+  setSteamArtworkCache(appId, assets);
   return assets;
 }

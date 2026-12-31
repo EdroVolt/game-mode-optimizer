@@ -21,9 +21,18 @@ export class ErrorBoundary extends React.Component<
     };
   }
 
-  public componentDidCatch(error: Error): void {
-    // Keep failure visible in DevTools while protecting the window from blanking
+  public componentDidCatch(error: Error, info: React.ErrorInfo): void {
+    // Keep failure visible in DevTools while forwarding to the rotating file logger
     console.error('[ErrorBoundary]', error);
+    try {
+      window.gameModeApi?.logRendererError?.({
+        message: error?.message || 'Unexpected rendering error',
+        stack: error?.stack,
+        componentStack: info?.componentStack ?? undefined
+      });
+    } catch {
+      // Never throw inside ErrorBoundary
+    }
   }
 
   private handleReload = () => {

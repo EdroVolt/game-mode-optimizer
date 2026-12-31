@@ -165,7 +165,7 @@ export function useGamepadNavigation(
   }, [enabled]);
 
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled || !controller.connected) return;
 
     let rafId = 0;
     const prevButtons = new Map<number, boolean>();
@@ -234,7 +234,7 @@ export function useGamepadNavigation(
 
     rafId = requestAnimationFrame(poll);
     return () => cancelAnimationFrame(rafId);
-  }, [enabled]);
+  }, [enabled, controller.connected]);
 
   return controller;
 }

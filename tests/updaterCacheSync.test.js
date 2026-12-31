@@ -8,18 +8,27 @@ const {
   compareSemver,
   parseLatestReleasePayload,
   computeSha256Hex,
-  parseSha256Sums
+  parseSha256Sums,
+  downloadAndLaunchInstaller
 } = require('../dist-electron/services/updater.js');
 const {
   scanCacheDirectoryStats,
+  scanCacheCategoriesAsync,
   cleanCacheCategories,
+  cleanCacheCategoriesAsync,
   shouldRunScheduledCleanup
 } = require('../dist-electron/services/cacheCleaner.js');
 const {
   buildPortableBundle,
   mergePortableBundle
 } = require('../dist-electron/services/portableSync.js');
+const { sanitizeSettingsPatch } = require('../dist-electron/services/settingsSanitizer.js');
 const { DEFAULT_SETTINGS } = require('../dist-electron/services/sessionManager.js');
+const { writeFileAtomicSync } = require('../dist-electron/services/atomicFs.js');
+const {
+  pruneOrphanedCustomArtAsync,
+  pruneStaleUpdateDirsAsync
+} = require('../dist-electron/services/customArt.js');
 
 test('updater compareSemver and parseLatestReleasePayload validate versions and trusted URLs', () => {
   assert.equal(compareSemver('7.0.0', '6.2.1'), 1);
@@ -158,5 +167,111 @@ test('portableSync strips machine-local keys and merges safely', () => {
   assert.equal(patch.syncFolderPath, 'D:\\machineB\\Sync');
   assert.equal(patch.gamingAudioDeviceId, 'device-B');
   assert.equal(mergePortableBundle(dest, { bad: true }), null);
+});
+
+test('downloadAndLaunchInstaller fails closed when checksumUrl is missing', async () => {
+  const res = await downloadAndLaunchInstaller(
+    'https://github.com/EdroVolt/game-mode-optimizer/releases/download/v8.0.0/setup.exe',
+    'setup.exe',
+    null
+  );
+  assert.equal(res.ok, false);
+  assert.match(res.message, /checksum/i);
+});
+
+test('cacheCleaner async scan and clean operate properly', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gm-cache-async-'));
+  try {
+    const dirA = path.join(tmpDir, 'a');
+    fs.mkdirSync(dirA, { recursive: true });
+    fs.writeFileSync(path.join(dirA, 'one.bin'), Buffer.alloc(1024));
+    const specs = [{ id: 'catA', label: 'A', description: 'A', dirs: [dirA] }];
+
+    const scanned = await scanCacheCategoriesAsync(specs);
+    assert.equal(scanned[0].fileCount, 1);
+
+    const report = await cleanCacheCategoriesAsync(['catA'], specs);
+    assert.equal(report.filesDeleted, 1);
+    assert.equal(fs.existsSync(path.join(dirA, 'one.bin')), false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('sanitizeSettingsPatch rejects injected priority, machine-local paths, and bad art schemes', () => {
+  const sanitized = sanitizeSettingsPatch(
+    {
+      gamePriority: 'High;calc.exe',
+      presentMonPath: 'C:\\evil.exe',
+      syncFolderPath: 'C:\\evil',
+      pingHost: '1.1.1.1;whoami',
+      processRules: [
+        { exeName: 'ok.exe', priority: 'High', affinity: 'pcores' },
+        { exeName: 'bad.exe', priority: 'High);Start-Process calc;#', affinity: 'all' },
+        { exeName: 'bad2.exe', priority: 'Normal', affinity: 'invalid' }
+      ],
+      customGameArt: {
+        'a.exe': 'gm-art://custom/abc123.png',
+        'b.exe': 'javascript:alert(1)',
+        'c.exe': 'file:///C:/Windows/win.ini'
+      }
+    },
+    { allowMachineLocal: false }
+  );
+
+  assert.equal(sanitized.gamePriority, undefined);
+  assert.equal(sanitized.presentMonPath, undefined);
+  assert.equal(sanitized.syncFolderPath, undefined);
+  assert.equal(sanitized.pingHost, undefined);
+  assert.deepEqual(sanitized.processRules, [
+    { exeName: 'ok.exe', priority: 'High', affinity: 'pcores' }
+  ]);
+  assert.deepEqual(sanitized.customGameArt, {
+    'a.exe': 'gm-art://custom/abc123.png'
+  });
+});
+
+test('writeFileAtomicSync writes cleanly without leaving temp files', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gm-atomic-test-'));
+  try {
+    const target = path.join(tmpDir, 'nested', 'state.json');
+    writeFileAtomicSync(target, '{"ok":true}');
+    assert.equal(fs.readFileSync(target, 'utf8'), '{"ok":true}');
+    const files = fs.readdirSync(path.join(tmpDir, 'nested'));
+    assert.deepEqual(files, ['state.json']);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('pruneOrphanedCustomArtAsync and pruneStaleUpdateDirsAsync clean unused files', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gm-prune-test-'));
+  try {
+    const artDir = path.join(tmpDir, 'custom-art');
+    fs.mkdirSync(artDir, { recursive: true });
+    fs.writeFileSync(path.join(artDir, 'keep.png'), Buffer.from('a'));
+    fs.writeFileSync(path.join(artDir, 'orphan.png'), Buffer.from('b'));
+
+    const oldUpdateDir = path.join(tmpDir, 'gm-update-old');
+    const freshUpdateDir = path.join(tmpDir, 'gm-update-fresh');
+    fs.mkdirSync(oldUpdateDir);
+    fs.mkdirSync(freshUpdateDir);
+    const oldTime = new Date(Date.now() - 2 * 86_400_000);
+    fs.utimesSync(oldUpdateDir, oldTime, oldTime);
+
+    const artRemoved = await pruneOrphanedCustomArtAsync(tmpDir, {
+      'game.exe': 'gm-art://custom/keep.png'
+    });
+    assert.equal(artRemoved, 1);
+    assert.equal(fs.existsSync(path.join(artDir, 'keep.png')), true);
+    assert.equal(fs.existsSync(path.join(artDir, 'orphan.png')), false);
+
+    const updateRemoved = await pruneStaleUpdateDirsAsync(tmpDir, 86_400_000);
+    assert.equal(updateRemoved, 1);
+    assert.equal(fs.existsSync(oldUpdateDir), false);
+    assert.equal(fs.existsSync(freshUpdateDir), true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
 

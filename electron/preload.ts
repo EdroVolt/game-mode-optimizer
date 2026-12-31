@@ -44,6 +44,10 @@ const api: GameModeApi = {
   getGameArtwork: (appId: string) => ipcRenderer.invoke('gm:getGameArt', appId),
   resolveGameArtwork: (title: string, appId?: string | null) =>
     ipcRenderer.invoke('gm:resolveGameArt', title, appId),
+  refreshGameArtwork: (title: string, appId?: string | null) =>
+    ipcRenderer.invoke('gm:refreshGameArt', title, appId),
+  resumeSuspendedProcess: (exeName: string) =>
+    ipcRenderer.invoke('gm:resumeSuspendedProcess', exeName),
   checkForUpdates: () => ipcRenderer.invoke('gm:checkForUpdates'),
   downloadAndInstallUpdate: (
     downloadUrl: string,
@@ -68,6 +72,7 @@ const api: GameModeApi = {
   windowMaximize: () => ipcRenderer.send('gm:winMaximize'),
   windowClose: () => ipcRenderer.send('gm:winClose'),
   quitApp: () => ipcRenderer.send('gm:quitApp'),
+  logRendererError: (payload) => ipcRenderer.send('gm:logRendererError', payload),
   onStateChange: (cb: (state: AppState) => void) => {
     const listener = (_event: Electron.IpcRendererEvent, state: AppState) => cb(state);
     ipcRenderer.on('gm:stateChanged', listener);

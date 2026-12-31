@@ -1,8 +1,5 @@
-import fs from 'fs';
-import path from 'path';
 import type {
   ActivityLogEntry,
-  AdvisorInsight,
   AppSettings,
   AppState,
   AudioDeviceInfo,
@@ -11,12 +8,8 @@ import type {
   CloseProcessResult,
   CpuBoostMode,
   DisplayModeInfo,
-  DisplayResolution,
   GameModeRegistryState,
-  GamePriority,
-  GameProfilePreset,
   GpuPowerLimits,
-  HdrMode,
   LogCategory,
   LogLevel,
   PowerPlanInfo,
@@ -38,6 +31,12 @@ import { getBatteryHealth } from './battery';
 import { computeFpsStats } from './fpsMonitor';
 import * as networkQosService from './networkQos';
 import * as processService from './processes';
+import {
+  type EffectiveProfileConfig,
+  generateAdvisorInsights,
+  resolveEffectiveConfig as resolveEffectiveProfileConfig
+} from './profileResolver';
+import { DEFAULT_SETTINGS, mergeSettings, SessionStore } from './sessionStore';
 import * as tweaksService from './tweaks';
 import {
   getCurrentDisplayMode,
@@ -57,6 +56,8 @@ import {
   TimerResolutionController
 } from './win32Helper';
 
+export { DEFAULT_SETTINGS, generateAdvisorInsights };
+
 const BACKGROUND_AFFINITY_TARGETS = [
   'Discord.exe',
   'chrome.exe',
@@ -64,162 +65,6 @@ const BACKGROUND_AFFINITY_TARGETS = [
   'Spotify.exe',
   'obs64.exe'
 ];
-
-export const DEFAULT_SETTINGS: AppSettings = {
-  targetPowerPlan: 'high',
-  enableWindowsGameMode: true,
-  disableTransparency: true,
-  flushDns: true,
-  trimRamOnEngage: true,
-  closeTargetAppsOnEngage: true,
-  backgroundAppAction: 'suspend',
-  pauseServices: {
-    wuauserv: true,
-    bits: false,
-    sysMain: false
-  },
-  killTargets: [
-    'OneDrive.exe',
-    'Teams.exe',
-    'ms-teams.exe',
-    'Spotify.exe',
-    'YourPhone.exe',
-    'PhoneExperienceHost.exe'
-  ],
-  safelist: [],
-  autoDetectEnabled: false,
-  watchedGames: [
-    'VALORANT-Win64-Shipping.exe',
-    'cs2.exe',
-    'FortniteClient-Win64-Shipping.exe',
-    'eldenring.exe',
-    'r5apex.exe'
-  ],
-  minimizeToTray: true,
-  timerResolutionMs: 0.5,
-  standbyAutoCleanEnabled: true,
-  standbyFreeRamThresholdMB: 4096,
-  gamePriority: 'High',
-  cpuBoostMode: 'default',
-  maxProcessorState: 100,
-  muteNotificationsOnEngage: true,
-  thermalAlertTempC: 85,
-  preventHighPerfOnBattery: true,
-  globalHotkeyEnabled: true,
-  globalHotkey: 'CommandOrControl+Shift+G',
-  startWithWindows: false,
-  gameProfiles: [],
-  overlayEnabled: false,
-  overlayCorner: 'top-right',
-  overlayHotkey: 'CommandOrControl+Shift+O',
-  pingHost: '1.1.1.1',
-  wifiMaxPerfOnEngage: true,
-  cpuAffinityEnabled: false,
-  autoRefreshRateEnabled: false,
-  autoLowerHzOnBattery: false,
-  gamingAudioDeviceId: null,
-  accentTheme: 'cyan',
-  overlayLayout: 'compact',
-  overlayOpacity: 88,
-  overlayMetrics: {
-    cpu: true,
-    ram: true,
-    gpu: true,
-    vram: false,
-    temp: true,
-    watts: true,
-    ping: true,
-    fps: true,
-    clock: false
-  },
-  overlayPosition: null,
-  disableGameDvrOnEngage: true,
-  activeCoolingPolicyOnEngage: true,
-  gpuPowerLimitW: null,
-  presentMonPath: null,
-  autoConsoleModeOnController: false,
-  globalControllerChordEnabled: true,
-  customGameArt: {},
-  enableWindowsDscpQos: true,
-  consoleSoundEnabled: true,
-  bootIntroEnabled: true,
-  favoriteGames: [],
-  hiddenGames: [],
-  hdrModeOnEngage: 'keep',
-  customProfiles: [],
-  activeCustomProfileId: null,
-  processRules: [],
-  cacheAutoCleanDays: 0,
-  lastCacheCleanAt: null,
-  syncFolderPath: null,
-  autoSyncOnChange: false
-};
-
-export function generateAdvisorInsights(
-  history: SessionSummary[],
-  settings: AppSettings
-): AdvisorInsight[] {
-  const insights: AdvisorInsight[] = [];
-  const seenGames = new Set<string>();
-
-  for (const s of history.slice(0, 10)) {
-    const game = s.detectedGame;
-    if (game) {
-      const lower = game.toLowerCase();
-      if (!seenGames.has(lower)) {
-        seenGames.add(lower);
-        const curPreset =
-          settings.gameProfiles.find((p) => p.exeName.toLowerCase() === lower)?.preset || 'default';
-        const throttled = (s.throttleEvents ?? 0) >= 2;
-        const hot = s.peakGpuTempC !== null && s.peakGpuTempC >= settings.thermalAlertTempC;
-
-        if ((throttled || hot) && curPreset !== 'thermal_cool') {
-          insights.push({
-            id: `cool-${lower}`,
-            severity: 'warn',
-            title: `${game} ran hot (${s.peakGpuTempC !== null ? `${Math.round(s.peakGpuTempC)}°C` : 'throttled'})`,
-            detail: throttled
-              ? `Detected ${s.throttleEvents} thermal throttle events. Switch to Cool & Quiet (99% thermal cap) to stabilize frame pacing.`
-              : `Reached your ${settings.thermalAlertTempC}°C alert threshold. Cool & Quiet profile can lower temps noticeably.`,
-            actionLabel: 'Switch to Cool & Quiet',
-            actionType: 'set_profile',
-            targetGame: game,
-            targetPreset: 'thermal_cool'
-          });
-        } else if (
-          s.peakGpuTempC !== null &&
-          s.peakGpuTempC < 72 &&
-          (s.throttleEvents ?? 0) === 0 &&
-          curPreset === 'default'
-        ) {
-          insights.push({
-            id: `boost-${lower}`,
-            severity: 'info',
-            title: `${game} has thermal headroom (${Math.round(s.peakGpuTempC)}°C peak)`,
-            detail: 'Consider switching this game to Competitive FPS (Ultimate + 0.5 ms timer + High priority).',
-            actionLabel: 'Use Competitive FPS',
-            actionType: 'set_profile',
-            targetGame: game,
-            targetPreset: 'competitive'
-          });
-        }
-      }
-    }
-  }
-
-  if (!settings.standbyAutoCleanEnabled && history.some((s) => s.peakRamPercent >= 88)) {
-    insights.push({
-      id: 'enable-islc',
-      severity: 'info',
-      title: 'High RAM usage detected in recent sessions',
-      detail: 'Enable ISLC-style Standby Auto-Clean to avoid mid-game stutters when free memory dips low.',
-      actionLabel: 'Enable Standby Clean',
-      actionType: 'enable_islc'
-    });
-  }
-
-  return insights.slice(0, 3);
-}
 
 export interface SystemAdapter {
   checkIsAdmin: () => Promise<boolean>;
@@ -333,22 +178,6 @@ const defaultAdapter: SystemAdapter = {
   isOnBattery: () => false
 };
 
-interface EffectiveProfileConfig {
-  preset: GameProfilePreset;
-  targetPowerPlan: 'high' | 'ultimate';
-  timerResolutionMs: TimerResolutionMs;
-  gamePriority: GamePriority;
-  cpuBoostMode: CpuBoostMode;
-  maxProcessorState: number;
-  gpuPowerLimitW: number | null;
-  refreshRateHz: number | null;
-  resolution: DisplayResolution | null;
-  hdrMode: HdrMode;
-  audioDeviceId: string | null;
-  autoShowOverlay: boolean;
-  extraSuspendApps: string[];
-}
-
 interface SessionMetricsAccumulator {
   startedAtMs: number;
   cpuSum: number;
@@ -367,50 +196,8 @@ interface SessionMetricsAccumulator {
   ramFreedMB: number;
 }
 
-function mergeSettings(raw: Partial<AppSettings> | null): AppSettings {
-  if (!raw) {
-    return {
-      ...DEFAULT_SETTINGS,
-      pauseServices: { ...DEFAULT_SETTINGS.pauseServices },
-      overlayMetrics: { ...DEFAULT_SETTINGS.overlayMetrics },
-      killTargets: [...DEFAULT_SETTINGS.killTargets],
-      safelist: [...DEFAULT_SETTINGS.safelist],
-      watchedGames: [...DEFAULT_SETTINGS.watchedGames],
-      gameProfiles: [],
-      customGameArt: {},
-      favoriteGames: [],
-      hiddenGames: [],
-      customProfiles: [],
-      processRules: []
-    };
-  }
-  return {
-    ...DEFAULT_SETTINGS,
-    ...raw,
-    pauseServices: {
-      ...DEFAULT_SETTINGS.pauseServices,
-      ...(raw.pauseServices || {})
-    },
-    overlayMetrics: {
-      ...DEFAULT_SETTINGS.overlayMetrics,
-      ...(raw.overlayMetrics || {})
-    },
-    killTargets: Array.isArray(raw.killTargets) ? raw.killTargets : [...DEFAULT_SETTINGS.killTargets],
-    safelist: Array.isArray(raw.safelist) ? raw.safelist : [...DEFAULT_SETTINGS.safelist],
-    watchedGames: Array.isArray(raw.watchedGames) ? raw.watchedGames : [...DEFAULT_SETTINGS.watchedGames],
-    gameProfiles: Array.isArray(raw.gameProfiles) ? raw.gameProfiles : [],
-    customGameArt: raw.customGameArt && typeof raw.customGameArt === 'object' ? { ...raw.customGameArt } : {},
-    favoriteGames: Array.isArray(raw.favoriteGames) ? raw.favoriteGames : [],
-    hiddenGames: Array.isArray(raw.hiddenGames) ? raw.hiddenGames : [],
-    customProfiles: Array.isArray(raw.customProfiles) ? raw.customProfiles : [],
-    processRules: Array.isArray(raw.processRules) ? raw.processRules : []
-  };
-}
-
 export class SessionManager {
-  private readonly settingsPath: string;
-  private readonly snapshotPath: string;
-  private readonly historyPath: string;
+  private readonly store: SessionStore;
   private readonly adapter: SystemAdapter;
   private readonly onChange: (state: AppState) => void;
   private readonly onPowerPlanChanged?: () => void;
@@ -468,6 +255,8 @@ export class SessionManager {
   private lastStandbyPurgeAt = 0;
   private lastThermalAlertAt = 0;
   private standbyPurgeInFlight = false;
+  private consecutiveThrottleSamples = 0;
+  private thermalSteppedDown = false;
 
   constructor(
     dataDir: string,
@@ -482,10 +271,7 @@ export class SessionManager {
       appVersion?: string;
     }
   ) {
-    fs.mkdirSync(dataDir, { recursive: true });
-    this.settingsPath = path.join(dataDir, 'settings.json');
-    this.snapshotPath = path.join(dataDir, 'session-snapshot.json');
-    this.historyPath = path.join(dataDir, 'session-history.json');
+    this.store = new SessionStore(dataDir);
     this.adapter = options?.adapter || defaultAdapter;
     this.onChange = options?.onChange || (() => {});
     this.onPowerPlanChanged = options?.onPowerPlanChanged;
@@ -601,7 +387,37 @@ export class SessionManager {
       }
     }
 
+    if (onBattery && this.settings.autoRestoreOnBatteryUnplug && this.isGamingModeActive()) {
+      const msg = 'Unplugged from AC power — auto-restoring original system settings.';
+      this.addLog('warn', 'power', msg);
+      this.onNotify?.('Battery Guardrail', msg);
+      void this.restoreSession('auto');
+      return;
+    }
+
     this.emitChange();
+  }
+
+  public async resumeSuspendedProcess(exeName: string): Promise<AppState> {
+    if (!this.isGamingModeActive() || !this.snapshot) return this.getState();
+    const target = (exeName || '').trim();
+    if (!target) return this.getState();
+
+    const lower = target.toLowerCase();
+    const res = await this.adapter.resumeProcessesByNames([target]);
+    this.snapshot.suspendedProcesses = (this.snapshot.suspendedProcesses || []).filter(
+      (name) => name.toLowerCase() !== lower
+    );
+    this.saveSnapshot(this.snapshot);
+    this.addLog(
+      res.affected.length > 0 ? 'success' : 'info',
+      'process',
+      res.affected.length > 0
+        ? `Resumed suspended app: ${res.affected.join(', ')}.`
+        : `Removed ${target} from suspended list.`
+    );
+    this.emitChange();
+    return this.getState();
   }
 
   public setActiveDetectedGames(games: string[]): void {
@@ -834,6 +650,10 @@ export class SessionManager {
       pauseServices: {
         ...this.settings.pauseServices,
         ...(partial.pauseServices || {})
+      },
+      overlayMetrics: {
+        ...this.settings.overlayMetrics,
+        ...(partial.overlayMetrics || {})
       }
     });
     this.saveSettings();
@@ -911,121 +731,7 @@ export class SessionManager {
   }
 
   public resolveEffectiveConfig(detectedGame?: string): EffectiveProfileConfig {
-    const profile = detectedGame
-      ? this.settings.gameProfiles.find(
-          (p) => p.exeName.toLowerCase() === detectedGame.toLowerCase()
-        )
-      : undefined;
-    const preset: GameProfilePreset = profile?.preset || 'default';
-
-    const customProfile =
-      (profile?.customProfileId
-        ? this.settings.customProfiles.find((c) => c.id === profile.customProfileId)
-        : undefined) ??
-      ((!profile || profile.preset === 'default') && this.settings.activeCustomProfileId
-        ? this.settings.customProfiles.find((c) => c.id === this.settings.activeCustomProfileId)
-        : undefined);
-
-    let base: {
-      targetPowerPlan: 'high' | 'ultimate';
-      timerResolutionMs: TimerResolutionMs;
-      gamePriority: GamePriority;
-      cpuBoostMode: CpuBoostMode;
-      maxProcessorState: number;
-      gpuPowerLimitW: number | null;
-      refreshRateHz: number | null;
-      hdrMode: HdrMode;
-      autoShowOverlay: boolean;
-    };
-
-    if (customProfile) {
-      base = {
-        targetPowerPlan: customProfile.targetPowerPlan,
-        timerResolutionMs: customProfile.timerResolutionMs,
-        gamePriority: customProfile.gamePriority,
-        cpuBoostMode: customProfile.cpuBoostMode,
-        maxProcessorState: customProfile.maxProcessorState,
-        gpuPowerLimitW:
-          customProfile.gpuPowerLimitW !== undefined
-            ? customProfile.gpuPowerLimitW
-            : this.settings.gpuPowerLimitW,
-        refreshRateHz:
-          customProfile.refreshRateHz && customProfile.refreshRateHz > 0
-            ? customProfile.refreshRateHz
-            : null,
-        hdrMode: customProfile.hdrMode ?? this.settings.hdrModeOnEngage,
-        autoShowOverlay: Boolean(customProfile.autoShowOverlay)
-      };
-    } else if (preset === 'competitive') {
-      base = {
-        targetPowerPlan: 'ultimate',
-        timerResolutionMs: 0.5,
-        gamePriority: 'High',
-        cpuBoostMode: 'aggressive',
-        maxProcessorState: 100,
-        gpuPowerLimitW: this.settings.gpuPowerLimitW,
-        refreshRateHz: null,
-        hdrMode: this.settings.hdrModeOnEngage,
-        autoShowOverlay: false
-      };
-    } else if (preset === 'thermal_cool') {
-      base = {
-        targetPowerPlan: 'high',
-        timerResolutionMs: 1,
-        gamePriority: 'AboveNormal',
-        cpuBoostMode: 'efficient_aggressive',
-        maxProcessorState: 99,
-        gpuPowerLimitW: this.settings.gpuPowerLimitW,
-        refreshRateHz: null,
-        hdrMode: this.settings.hdrModeOnEngage,
-        autoShowOverlay: false
-      };
-    } else {
-      base = {
-        targetPowerPlan: this.settings.targetPowerPlan,
-        timerResolutionMs: this.settings.timerResolutionMs,
-        gamePriority: this.settings.gamePriority,
-        cpuBoostMode: this.settings.cpuBoostMode,
-        maxProcessorState: this.settings.maxProcessorState,
-        gpuPowerLimitW: this.settings.gpuPowerLimitW,
-        refreshRateHz: null,
-        hdrMode: this.settings.hdrModeOnEngage,
-        autoShowOverlay: false
-      };
-    }
-
-    return {
-      preset,
-      targetPowerPlan: base.targetPowerPlan,
-      gamePriority: base.gamePriority,
-      cpuBoostMode: base.cpuBoostMode,
-      maxProcessorState: base.maxProcessorState,
-      timerResolutionMs:
-        profile?.timerResolutionMs !== undefined && profile.timerResolutionMs !== null
-          ? profile.timerResolutionMs
-          : base.timerResolutionMs,
-      gpuPowerLimitW:
-        profile?.gpuPowerLimitW !== undefined
-          ? profile.gpuPowerLimitW
-          : base.gpuPowerLimitW,
-      refreshRateHz:
-        profile?.refreshRateHz && profile.refreshRateHz > 0
-          ? profile.refreshRateHz
-          : base.refreshRateHz,
-      resolution:
-        profile?.resolution && profile.resolution.width >= 800 && profile.resolution.height >= 600
-          ? { width: profile.resolution.width, height: profile.resolution.height }
-          : null,
-      hdrMode: profile?.hdrMode && profile.hdrMode !== 'keep' ? profile.hdrMode : base.hdrMode,
-      audioDeviceId:
-        profile?.audioDeviceId !== undefined
-          ? profile.audioDeviceId
-          : this.settings.gamingAudioDeviceId,
-      autoShowOverlay: profile?.autoShowOverlay !== undefined ? Boolean(profile.autoShowOverlay) : base.autoShowOverlay,
-      extraSuspendApps: Array.isArray(profile?.extraSuspendApps)
-        ? profile.extraSuspendApps.filter((x) => typeof x === 'string' && x.trim().length > 0).map((x) => x.trim())
-        : []
-    };
+    return resolveEffectiveProfileConfig(this.settings, detectedGame);
   }
 
   public recordTelemetrySample(sample: TelemetrySnapshot): void {
@@ -1124,6 +830,38 @@ export class SessionManager {
       this.addLog('warn', 'power', msg);
       this.onNotify?.('High GPU Temperature Alert', msg);
       this.emitChange();
+    }
+
+    if (
+      this.isGamingModeActive() &&
+      this.settings.autoThermalStepDown &&
+      !this.thermalSteppedDown
+    ) {
+      if (sample.gpu?.available && sample.gpu.thermalThrottling) {
+        this.consecutiveThrottleSamples++;
+        if (this.consecutiveThrottleSamples >= 20) {
+          this.thermalSteppedDown = true;
+          const targetPlanGuid =
+            this.snapshot?.appliedPowerPlanGuid || this.snapshot?.originalPowerPlanGuid || null;
+          if (targetPlanGuid) {
+            void this.adapter.setMaxProcessorState(targetPlanGuid, 99).then((ok) => {
+              const msg = ok
+                ? 'Sustained GPU thermal throttling detected — stepped CPU max state down to 99% to cool down.'
+                : 'Sustained GPU thermal throttling detected, but could not step CPU max state down to 99%.';
+              this.addLog('warn', 'power', msg);
+              this.onNotify?.('Thermal Guardrail Activated', msg);
+              this.emitChange();
+            });
+          } else {
+            const msg = 'Sustained GPU thermal throttling detected.';
+            this.addLog('warn', 'power', msg);
+            this.onNotify?.('Thermal Guardrail Activated', msg);
+            this.emitChange();
+          }
+        }
+      } else {
+        this.consecutiveThrottleSamples = 0;
+      }
     }
 
     const freeRamMB = Math.max(0, sample.ramTotalMB - sample.ramUsedMB);
@@ -1291,6 +1029,8 @@ export class SessionManager {
 
       this.snapshot = snapshot;
       this.staleSnapshotDetected = false;
+      this.consecutiveThrottleSamples = 0;
+      this.thermalSteppedDown = false;
       this.saveSnapshot(snapshot);
 
       this.metrics = {
@@ -2057,6 +1797,8 @@ export class SessionManager {
 
       this.snapshot = null;
       this.staleSnapshotDetected = false;
+      this.consecutiveThrottleSamples = 0;
+      this.thermalSteppedDown = false;
       this.clearSnapshotFile();
       await this.refreshSystemInfo();
       this.addLog('success', 'session', 'System fully restored to pre-gaming state.');
@@ -2072,95 +1814,37 @@ export class SessionManager {
   }
 
   private loadSettings(): void {
-    try {
-      if (fs.existsSync(this.settingsPath)) {
-        const raw = JSON.parse(fs.readFileSync(this.settingsPath, 'utf8')) as Partial<AppSettings>;
-        this.settings = mergeSettings(raw);
-      }
-    } catch {
-      this.settings = mergeSettings(null);
-    }
+    this.settings = this.store.loadSettings();
   }
 
   private saveSettings(): void {
-    try {
-      fs.writeFileSync(this.settingsPath, JSON.stringify(this.settings, null, 2), 'utf8');
-    } catch {
-      // Ignore write failures
-    }
+    this.store.saveSettings(this.settings);
   }
 
   private loadSessionHistory(): void {
-    try {
-      if (fs.existsSync(this.historyPath)) {
-        const raw = JSON.parse(fs.readFileSync(this.historyPath, 'utf8')) as SessionSummary[];
-        if (Array.isArray(raw)) this.sessionHistory = raw.slice(0, 20);
-      }
-    } catch {
-      this.sessionHistory = [];
-    }
+    this.sessionHistory = this.store.loadSessionHistory();
   }
 
   private saveSessionHistory(): void {
-    try {
-      fs.writeFileSync(this.historyPath, JSON.stringify(this.sessionHistory, null, 2), 'utf8');
-    } catch {
-      // Ignore
-    }
+    this.store.saveSessionHistory(this.sessionHistory);
   }
 
   private loadExistingSnapshot(): void {
-    try {
-      if (fs.existsSync(this.snapshotPath)) {
-        const parsed = JSON.parse(fs.readFileSync(this.snapshotPath, 'utf8')) as SessionSnapshot;
-        if (parsed && parsed.active) {
-          this.snapshot = {
-            ...parsed,
-            suspendedProcesses: Array.isArray(parsed.suspendedProcesses)
-              ? parsed.suspendedProcesses
-              : [],
-            affinityAdjustedProcesses: Array.isArray(parsed.affinityAdjustedProcesses)
-              ? parsed.affinityAdjustedProcesses
-              : [],
-            appliedDscpPolicies: Array.isArray(parsed.appliedDscpPolicies)
-              ? parsed.appliedDscpPolicies
-              : [],
-            originalToastsEnabled: parsed.originalToastsEnabled ?? null,
-            originalCpuBoostMode: parsed.originalCpuBoostMode ?? null,
-            originalMaxProcessorState: parsed.originalMaxProcessorState ?? null,
-            originalWifiPowerMode: parsed.originalWifiPowerMode ?? null,
-            originalRefreshHz: parsed.originalRefreshHz ?? null,
-            originalAudioDeviceId: parsed.originalAudioDeviceId ?? null,
-            originalGameDvr: parsed.originalGameDvr ?? null,
-            originalCoolingPolicy: parsed.originalCoolingPolicy ?? null,
-            originalGpuPowerLimitW: parsed.originalGpuPowerLimitW ?? null,
-            timerResolutionActiveMs: parsed.timerResolutionActiveMs ?? 0,
-            appliedProfilePreset: parsed.appliedProfilePreset ?? null
-          };
-          this.staleSnapshotDetected = true;
-        }
-      }
-    } catch {
+    const loaded = this.store.loadSnapshot();
+    if (loaded) {
+      this.snapshot = loaded;
+      this.staleSnapshotDetected = true;
+    } else {
       this.snapshot = null;
       this.staleSnapshotDetected = false;
     }
   }
 
   private saveSnapshot(snapshot: SessionSnapshot): void {
-    try {
-      fs.writeFileSync(this.snapshotPath, JSON.stringify(snapshot, null, 2), 'utf8');
-    } catch {
-      // Non-fatal
-    }
+    this.store.saveSnapshot(snapshot);
   }
 
   private clearSnapshotFile(): void {
-    try {
-      if (fs.existsSync(this.snapshotPath)) {
-        fs.unlinkSync(this.snapshotPath);
-      }
-    } catch {
-      // Non-fatal
-    }
+    this.store.clearSnapshot();
   }
 }

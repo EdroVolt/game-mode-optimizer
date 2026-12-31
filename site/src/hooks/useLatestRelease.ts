@@ -9,14 +9,20 @@ export interface ReleaseInfo {
   stars: number | null;
 }
 
+const ALLOWED_REPO_PREFIX = 'https://github.com/EdroVolt/game-mode-optimizer/';
+
 const FALLBACK_RELEASE: ReleaseInfo = {
-  version: 'v8.0.0',
+  version: 'v8.1.0',
   downloadUrl: 'https://github.com/EdroVolt/game-mode-optimizer/releases/latest',
   checksumUrl: 'https://github.com/EdroVolt/game-mode-optimizer/releases/latest',
   releaseUrl: 'https://github.com/EdroVolt/game-mode-optimizer/releases/latest',
   publishedAt: null,
   stars: null
 };
+
+function safeRepoUrl(url: string | undefined, fallback: string): string {
+  return typeof url === 'string' && url.startsWith(ALLOWED_REPO_PREFIX) ? url : fallback;
+}
 
 export function useLatestRelease(): ReleaseInfo {
   const [info, setInfo] = useState<ReleaseInfo>(FALLBACK_RELEASE);
@@ -46,12 +52,13 @@ export function useLatestRelease(): ReleaseInfo {
           };
           const exeAsset = data.assets?.find((a) => a.name?.toLowerCase().endsWith('.exe'));
           const shaAsset = data.assets?.find((a) => a.name?.toUpperCase().includes('SHA256'));
+          const safeReleaseUrl = safeRepoUrl(data.html_url, FALLBACK_RELEASE.releaseUrl);
           next = {
             ...next,
             version: data.tag_name || FALLBACK_RELEASE.version,
-            downloadUrl: exeAsset?.browser_download_url || data.html_url || FALLBACK_RELEASE.downloadUrl,
-            checksumUrl: shaAsset?.browser_download_url || data.html_url || FALLBACK_RELEASE.checksumUrl,
-            releaseUrl: data.html_url || FALLBACK_RELEASE.releaseUrl,
+            downloadUrl: safeRepoUrl(exeAsset?.browser_download_url, safeReleaseUrl),
+            checksumUrl: safeRepoUrl(shaAsset?.browser_download_url, safeReleaseUrl),
+            releaseUrl: safeReleaseUrl,
             publishedAt: data.published_at ? new Date(data.published_at).toLocaleDateString() : null
           };
         }

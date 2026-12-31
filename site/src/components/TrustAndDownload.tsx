@@ -7,10 +7,10 @@ interface TrustAndDownloadProps {
 }
 
 const CAPABILITIES = [
-  { name: 'Power plans, CPU boost, 99% cap & Active cooling', std: true, admin: true },
-  { name: 'Suspend/close background apps & trim RAM working sets', std: true, admin: true },
-  { name: 'Timer resolution lock (0.5 ms / 1.0 ms)', std: true, admin: true },
-  { name: 'Refresh rate, audio device switch & shader cache clean', std: true, admin: true },
+  { name: 'Power plans, CPU boost, 99% cap & dynamic thermal/battery guardrails', std: true, admin: true },
+  { name: 'Suspend/close background apps, 1-click resume & game-safe RAM trims', std: true, admin: true },
+  { name: 'Timer resolution lock (0.5 ms / 1.0 ms) via persistent Win32 worker', std: true, admin: true },
+  { name: 'Active Session Inspector, refresh rate, audio switch & shader cache clean', std: true, admin: true },
   { name: 'Router detection, 50% bandwidth calculator & Console Mode', std: true, admin: true },
   { name: 'Pause/restore Windows services (wuauserv, BITS, SysMain)', std: false, admin: true },
   { name: 'ISLC-style Standby Memory List purge', std: false, admin: true },
@@ -76,18 +76,18 @@ export const TrustAndDownload: React.FC<TrustAndDownloadProps> = ({ release }) =
           {[
             {
               icon: Code2,
-              title: 'Zero Native C++ Addons',
-              desc: 'Built strictly with Electron IPC, documented Windows CLIs, Core Audio, and Display APIs. Easy to read and audit.'
+              title: 'Fast & Offline-Ready',
+              desc: 'Persistent Win32 worker, streaming GPU telemetry, self-hosted fonts, and zero native C++ addons. Built for minimal overhead.'
             },
             {
               icon: ShieldCheck,
-              title: 'Game-Safe RAM Trimming',
-              desc: 'Protected Windows system processes and your active or watched game executables are always excluded from trims and freezes.'
+              title: 'Reversible & Hardened',
+              desc: 'Atomic snapshots, Active Session Inspector with 1-click resume, strict input sanitization, and game-safe RAM trimming.'
             },
             {
               icon: Github,
-              title: 'MIT Licensed & CI-Built',
-              desc: 'Every Windows installer is compiled transparently by GitHub Actions with verifiable SHA256SUMS.txt checksums.'
+              title: 'MIT Licensed & SHA-256 Verified',
+              desc: 'Every Windows installer is compiled transparently by GitHub Actions, and the built-in updater enforces SHA-256 checksums.'
             }
           ].map((c) => {
             const Icon = c.icon;

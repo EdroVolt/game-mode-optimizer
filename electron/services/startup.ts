@@ -3,6 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import { promisify } from 'util';
 import type { StartupItem } from '../types';
+import { writeFileAtomicSync } from './atomicFs';
 
 const execFileAsync = promisify(execFile);
 
@@ -35,7 +36,7 @@ function loadBackups(dataDir: string): DisabledBackup[] {
 
 function saveBackups(dataDir: string, list: DisabledBackup[]): void {
   try {
-    fs.writeFileSync(backupPath(dataDir), JSON.stringify(list, null, 2), 'utf8');
+    writeFileAtomicSync(backupPath(dataDir), JSON.stringify(list, null, 2));
   } catch {
     // Ignore
   }
@@ -96,51 +97,66 @@ export async function toggleStartupItem(
   item: StartupItem,
   enabled: boolean
 ): Promise<{ ok: boolean; message: string }> {
-  const regKey = item.scope === 'HKLM' ? HKLM_RUN : HKCU_RUN;
+  if (!item || typeof item.id !== 'string' || !item.id.trim()) {
+    return { ok: false, message: 'Invalid startup item.' };
+  }
+  const targetIdLower = item.id.toLowerCase();
   const backups = loadBackups(dataDir);
 
   if (enabled) {
+    const backup = backups.find((b) => b.id.toLowerCase() === targetIdLower);
+    if (!backup) {
+      return { ok: false, message: 'Startup item not found in disabled backup list.' };
+    }
+    const regKey = backup.scope === 'HKLM' ? HKLM_RUN : HKCU_RUN;
     try {
       await execFileAsync(
         'reg',
-        ['add', regKey, '/v', item.name, '/t', 'REG_SZ', '/d', item.command, '/f'],
+        ['add', regKey, '/v', backup.name, '/t', 'REG_SZ', '/d', backup.command, '/f'],
         { windowsHide: true, timeout: 5000 }
       );
-      const next = backups.filter((b) => b.id.toLowerCase() !== item.id.toLowerCase());
+      const next = backups.filter((b) => b.id.toLowerCase() !== targetIdLower);
       saveBackups(dataDir, next);
-      return { ok: true, message: `Enabled startup item: ${item.name}.` };
+      return { ok: true, message: `Enabled startup item: ${backup.name}.` };
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to enable';
       return {
         ok: false,
         message:
-          item.scope === 'HKLM' || /access is denied/i.test(msg)
-            ? `Restart as Administrator to modify ${item.scope} startup items.`
+          backup.scope === 'HKLM' || /access is denied/i.test(msg)
+            ? `Restart as Administrator to modify ${backup.scope} startup items.`
             : msg
       };
     }
   } else {
+    const scope: 'HKCU' | 'HKLM' = item.scope === 'HKLM' ? 'HKLM' : 'HKCU';
+    const regKey = scope === 'HKLM' ? HKLM_RUN : HKCU_RUN;
+    const liveItems = await queryRunKey(regKey, scope);
+    const liveMatch = liveItems.find((i) => i.id.toLowerCase() === targetIdLower);
+    if (!liveMatch) {
+      return { ok: false, message: 'Startup item was not found in the Windows registry.' };
+    }
     try {
-      await execFileAsync('reg', ['delete', regKey, '/v', item.name, '/f'], {
+      await execFileAsync('reg', ['delete', regKey, '/v', liveMatch.name, '/f'], {
         windowsHide: true,
         timeout: 5000
       });
-      const filtered = backups.filter((b) => b.id.toLowerCase() !== item.id.toLowerCase());
+      const filtered = backups.filter((b) => b.id.toLowerCase() !== targetIdLower);
       filtered.push({
-        id: item.id,
-        name: item.name,
-        command: item.command,
-        scope: item.scope
+        id: liveMatch.id,
+        name: liveMatch.name,
+        command: liveMatch.command,
+        scope: liveMatch.scope
       });
       saveBackups(dataDir, filtered);
-      return { ok: true, message: `Disabled startup item: ${item.name}.` };
+      return { ok: true, message: `Disabled startup item: ${liveMatch.name}.` };
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to disable';
       return {
         ok: false,
         message:
-          item.scope === 'HKLM' || /access is denied/i.test(msg)
-            ? `Restart as Administrator to modify ${item.scope} startup items.`
+          scope === 'HKLM' || /access is denied/i.test(msg)
+            ? `Restart as Administrator to modify ${scope} startup items.`
             : msg
       };
     }

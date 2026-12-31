@@ -6,7 +6,18 @@ const CURATED_FALLBACKS: [number, number, number][] = [
   [129, 140, 248]  // Violet cobalt
 ];
 
+const MAX_COLOR_CACHE_ENTRIES = 100;
 const colorCache = new Map<string, [number, number, number]>();
+
+function setColorCache(url: string, rgb: [number, number, number]): void {
+  if (colorCache.has(url)) {
+    colorCache.delete(url);
+  } else if (colorCache.size >= MAX_COLOR_CACHE_ENTRIES) {
+    const oldest = colorCache.keys().next().value;
+    if (oldest !== undefined) colorCache.delete(oldest);
+  }
+  colorCache.set(url, rgb);
+}
 
 export function fallbackAccentForTitle(title: string): [number, number, number] {
   let hash = 0;
@@ -86,7 +97,7 @@ export async function extractAccentFromImageUrl(
         }
 
         if (totalWeight <= 0.1) {
-          colorCache.set(url, fallback);
+          setColorCache(url, fallback);
           resolve(fallback);
           return;
         }
@@ -96,10 +107,10 @@ export async function extractAccentFromImageUrl(
           weightedG / totalWeight,
           weightedB / totalWeight
         );
-        colorCache.set(url, rgb);
+        setColorCache(url, rgb);
         resolve(rgb);
       } catch {
-        colorCache.set(url, fallback);
+        setColorCache(url, fallback);
         resolve(fallback);
       }
     };

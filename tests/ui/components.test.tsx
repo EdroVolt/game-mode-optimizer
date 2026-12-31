@@ -1,8 +1,11 @@
 import React from 'react';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { SessionSummary } from '../../electron/types';
+import type { SessionSnapshot, SessionSummary, TelemetrySnapshot } from '../../electron/types';
+import { ActiveSessionInspector } from '../../src/components/ActiveSessionInspector';
+import { ErrorBoundary } from '../../src/components/ErrorBoundary';
 import { SessionComparePanel, SessionTimelineChart } from '../../src/components/SessionAnalytics';
+import { TelemetryProvider, useTelemetry } from '../../src/context/TelemetryContext';
 
 const timelineCalls = vi.hoisted(() => ({ created: 0 }));
 
@@ -136,5 +139,130 @@ describe('SessionAnalytics', () => {
     expect(onSwap).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole('button', { name: /Clear/i }));
     expect(onClear).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('ErrorBoundary', () => {
+  it('catches render errors and forwards details to logRendererError', () => {
+    const logSpy = vi.fn();
+    const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    Object.defineProperty(window, 'gameModeApi', {
+      configurable: true,
+      writable: true,
+      value: { logRendererError: logSpy }
+    });
+
+    const Bomb: React.FC = () => {
+      throw new Error('kaboom-ui-test');
+    };
+
+    render(
+      <ErrorBoundary>
+        <Bomb />
+      </ErrorBoundary>
+    );
+
+    expect(screen.getByText('Something went wrong')).toBeTruthy();
+    expect(screen.getByText('kaboom-ui-test')).toBeTruthy();
+    expect(logSpy).toHaveBeenCalledTimes(1);
+    expect(logSpy.mock.calls[0][0].message).toBe('kaboom-ui-test');
+    consoleSpy.mockRestore();
+  });
+});
+
+describe('TelemetryProvider', () => {
+  it('delivers initial and streamed telemetry snapshots to consumers', async () => {
+    let emitTelemetry: ((snap: TelemetrySnapshot) => void) | null = null;
+    const baseSnap: TelemetrySnapshot = {
+      timestamp: 1,
+      cpuUsagePercent: 25,
+      cpuModel: 'Test CPU',
+      cpuCores: 8,
+      ramUsedMB: 4096,
+      ramTotalMB: 16384,
+      ramPercent: 25,
+      gpu: null,
+      network: { host: '1.1.1.1', pingMs: 18, jitterMs: 2, packetLossPercent: 0 },
+      fps: null,
+      activePowerPlan: null
+    };
+
+    Object.defineProperty(window, 'gameModeApi', {
+      configurable: true,
+      writable: true,
+      value: {
+        refreshTelemetry: vi.fn().mockResolvedValue(baseSnap),
+        onTelemetry: vi.fn((cb: (snap: TelemetrySnapshot) => void) => {
+          emitTelemetry = cb;
+          return () => {
+            emitTelemetry = null;
+          };
+        })
+      }
+    });
+
+    const Consumer: React.FC = () => {
+      const { telemetry } = useTelemetry();
+      return <div>{telemetry ? `CPU:${telemetry.cpuUsagePercent}%` : 'LOADING'}</div>;
+    };
+
+    render(
+      <TelemetryProvider>
+        <Consumer />
+      </TelemetryProvider>
+    );
+
+    expect(await screen.findByText('CPU:25%')).toBeTruthy();
+    emitTelemetry?.({ ...baseSnap, timestamp: 2, cpuUsagePercent: 64 });
+    expect(await screen.findByText('CPU:64%')).toBeTruthy();
+  });
+});
+
+describe('ActiveSessionInspector', () => {
+  it('renders active tweaks and calls onResumeSuspended when Resume is clicked', () => {
+    const onResume = vi.fn();
+    const snap: SessionSnapshot = {
+      active: true,
+      activatedAt: new Date().toISOString(),
+      activatedBy: 'manual',
+      detectedGame: 'cs2.exe',
+      originalPowerPlanGuid: 'balanced-guid',
+      originalPowerPlanName: 'Balanced',
+      originalGameMode: null,
+      originalTransparency: null,
+      originalToastsEnabled: null,
+      originalCpuBoostMode: null,
+      originalMaxProcessorState: null,
+      originalWifiPowerMode: null,
+      originalRefreshHz: null,
+      originalAudioDeviceId: null,
+      originalGameDvr: null,
+      originalCoolingPolicy: null,
+      originalGpuPowerLimitW: null,
+      stoppedServices: ['wuauserv'],
+      closedProcesses: [],
+      suspendedProcesses: ['Spotify.exe'],
+      affinityAdjustedProcesses: [],
+      appliedDscpPolicies: ['GameModeOptimizer_cs2_exe'],
+      ramFreedMB: 256,
+      timerResolutionActiveMs: 0.5,
+      appliedProfilePreset: 'competitive'
+    };
+
+    render(
+      <ActiveSessionInspector
+        snapshot={snap}
+        activePowerPlanName="Ultimate Performance"
+        onResumeSuspended={onResume}
+      />
+    );
+
+    expect(screen.getByText('Ultimate Performance')).toBeTruthy();
+    expect(screen.getByText('Timer 0.5ms')).toBeTruthy();
+    expect(screen.getByText('DSCP 46 (1)')).toBeTruthy();
+    expect(screen.getByText(/wuauserv/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: /Spotify\.exe/i }));
+    expect(onResume).toHaveBeenCalledWith('Spotify.exe');
   });
 });

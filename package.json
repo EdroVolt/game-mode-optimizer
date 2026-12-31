@@ -1,6 +1,6 @@
 {
   "name": "game-mode-optimizer",
-  "version": "8.0.0",
+  "version": "8.1.0",
   "description": "Windows laptop resource optimizer for gaming mode with safe reversible sessions",
   "main": "dist-electron/main.js",
   "author": "GameMode Optimizer",
@@ -22,6 +22,9 @@
     "bump": "node scripts/release-bump.js"
   },
   "dependencies": {
+    "@fontsource/chakra-petch": "^6.0.1",
+    "@fontsource/jetbrains-mono": "^6.0.1",
+    "@fontsource/plus-jakarta-sans": "^6.0.1",
     "gsap": "^3.15.1",
     "lucide-react": "^0.468.0",
     "react": "^19.0.0",
@@ -64,7 +67,7 @@
     ],
     "win": {
       "icon": "build/icon.ico",
-      "signAndEditExecutable": false,
+      "signExecutable": false,
       "target": [
         {
           "target": "nsis",

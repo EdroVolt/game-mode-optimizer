@@ -133,6 +133,8 @@ export const ThermalsSettings: React.FC<ThermalsSettingsProps> = ({
         <ToggleRow title="Active cooling policy" description="Sets Windows cooling to fan-first (SYSCOOLPOL = Active) while plugged in." checked={settings.activeCoolingPolicyOnEngage} onChange={(val) => void onUpdateSettings({ activeCoolingPolicyOnEngage: val })} />
         <ToggleRow title="Disable Xbox Game Bar DVR" description="Turns off background capture (AppCaptureEnabled) to save GPU encoder cycles." checked={settings.disableGameDvrOnEngage} onChange={(val) => void onUpdateSettings({ disableGameDvrOnEngage: val })} />
         <ToggleRow title="Protect battery when unplugged" description="Skips High/Ultimate power plans, CPU boost, GPU cap, and Wi-Fi max power on battery." checked={settings.preventHighPerfOnBattery} onChange={(val) => void onUpdateSettings({ preventHighPerfOnBattery: val })} />
+        <ToggleRow title="Auto thermal step-down" description="Steps CPU max state down to 99% if sustained GPU thermal throttling lasts ~30s during Gaming Mode." checked={settings.autoThermalStepDown} onChange={(val) => void onUpdateSettings({ autoThermalStepDown: val })} />
+        <ToggleRow title="Auto-restore when unplugged" description="Automatically restores Gaming Mode settings if AC power is disconnected mid-session." checked={settings.autoRestoreOnBatteryUnplug} onChange={(val) => void onUpdateSettings({ autoRestoreOnBatteryUnplug: val })} />
       </div>
     </div>
   );

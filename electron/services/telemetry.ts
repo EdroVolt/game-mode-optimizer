@@ -1,4 +1,4 @@
-import { execFile } from 'child_process';
+import { execFile, spawn, type ChildProcess } from 'child_process';
 import os from 'os';
 import { promisify } from 'util';
 import type { FpsTelemetry, GpuInfo, NetworkTelemetry, PowerPlanRef, TelemetrySnapshot } from '../types';
@@ -98,11 +98,13 @@ export function parseCpuTempCelsius(stdout: string): number | null {
   if (!trimmed) return null;
   let celsius: number | null = null;
   try {
-    const parsed = JSON.parse(trimmed) as number | { kelvinTenths?: number | null; kelvin?: number | null };
+    const parsed = JSON.parse(trimmed) as number | { celsius?: number | null; kelvinTenths?: number | null; kelvin?: number | null };
     if (typeof parsed === 'number' && Number.isFinite(parsed)) {
       celsius = parsed > 2000 ? parsed / 10 - 273.15 : parsed > 200 ? parsed - 273.15 : parsed;
     } else if (parsed && typeof parsed === 'object') {
-      if (typeof parsed.kelvinTenths === 'number' && Number.isFinite(parsed.kelvinTenths)) {
+      if (typeof parsed.celsius === 'number' && Number.isFinite(parsed.celsius)) {
+        celsius = parsed.celsius;
+      } else if (typeof parsed.kelvinTenths === 'number' && Number.isFinite(parsed.kelvinTenths)) {
         celsius = parsed.kelvinTenths / 10 - 273.15;
       } else if (typeof parsed.kelvin === 'number' && Number.isFinite(parsed.kelvin)) {
         celsius = parsed.kelvin - 273.15;
@@ -126,12 +128,20 @@ export class TelemetryService {
   private timer: NodeJS.Timeout | null = null;
   private tickCount = 0;
   private nvidiaAvailable: boolean | null = null;
+  private nvidiaRetryAfterMs = 0;
   private nvidiaExtendedSupported: boolean | null = null;
+  private nvidiaStream: ChildProcess | null = null;
+  private nvidiaStreamBuffer = '';
+  private nvidiaStreamReceivedLine = false;
+  private latestNvidiaGpu: GpuInfo | null = null;
+  private latestNvidiaAtMs = 0;
   private winGpuAdapterMeta: { name: string; vramTotalMB: number | null } | null = null;
   private winGpuPerfFailures = 0;
+  private winGpuPerfRetryAfterMs = 0;
   private cachedWinGpu: GpuInfo | null = null;
   private cachedCpuTempC: number | null = null;
   private cpuTempFailures = 0;
+  private cpuTempRetryAfterMs = 0;
   private cachedPowerPlan: PowerPlanRef | null = null;
   private cachedNetwork: NetworkTelemetry | null = null;
   private networkMonitor = new NetworkMonitor();
@@ -139,6 +149,7 @@ export class TelemetryService {
   private onUpdate: (snapshot: TelemetrySnapshot) => void;
   private getFpsTelemetry?: () => FpsTelemetry | null;
   private isPaused = false;
+  private lowOverheadMode = false;
   private inFlight = false;
 
   constructor(
@@ -163,6 +174,7 @@ export class TelemetryService {
 
   public start(intervalMs = 1500): void {
     this.stop();
+    this.startNvidiaStream();
     void this.emitTick(true);
     this.timer = setInterval(() => {
       if (!this.isPaused) {
@@ -176,13 +188,99 @@ export class TelemetryService {
       clearInterval(this.timer);
       this.timer = null;
     }
+    this.stopNvidiaStream();
   }
 
   public setPaused(paused: boolean): void {
     this.isPaused = paused;
-    if (!paused) {
+    if (paused) {
+      this.stopNvidiaStream();
+    } else {
+      this.startNvidiaStream();
       void this.emitTick(true);
     }
+  }
+
+  private startNvidiaStream(): void {
+    if (this.nvidiaStream || this.nvidiaAvailable === false) return;
+    if (Date.now() < this.nvidiaRetryAfterMs) return;
+
+    const tryExtended = this.nvidiaExtendedSupported !== false;
+    const query = tryExtended
+      ? '--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw,clocks.gr,clocks_event_reasons.hw_thermal_slowdown,clocks_event_reasons.sw_power_cap'
+      : '--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu';
+
+    this.nvidiaStreamReceivedLine = false;
+    this.nvidiaStreamBuffer = '';
+
+    try {
+      const proc = spawn(
+        'nvidia-smi',
+        [query, '--format=csv,noheader,nounits', '-lms', '1500'],
+        { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }
+      );
+      this.nvidiaStream = proc;
+
+      proc.stdout?.on('data', (chunk: Buffer) => {
+        this.nvidiaStreamBuffer += chunk.toString('utf8');
+        const lines = this.nvidiaStreamBuffer.split(/\r?\n/);
+        this.nvidiaStreamBuffer = lines.pop() || '';
+        for (const rawLine of lines) {
+          const parsed = parseNvidiaSmiCsv(rawLine);
+          if (parsed) {
+            this.nvidiaAvailable = true;
+            if (tryExtended) this.nvidiaExtendedSupported = true;
+            this.nvidiaStreamReceivedLine = true;
+            this.latestNvidiaGpu = parsed;
+            this.latestNvidiaAtMs = Date.now();
+          }
+        }
+      });
+
+      proc.on('error', (err: NodeJS.ErrnoException) => {
+        if (this.nvidiaStream === proc) {
+          this.nvidiaStream = null;
+        }
+        if (err?.code === 'ENOENT') {
+          this.nvidiaAvailable = false;
+        } else {
+          this.nvidiaRetryAfterMs = Date.now() + 60_000;
+        }
+      });
+
+      proc.on('exit', () => {
+        if (this.nvidiaStream !== proc) return;
+        this.nvidiaStream = null;
+        if (!this.nvidiaStreamReceivedLine && tryExtended && this.nvidiaExtendedSupported === null) {
+          this.nvidiaExtendedSupported = false;
+          if (!this.isPaused) this.startNvidiaStream();
+          return;
+        }
+        if (this.nvidiaAvailable !== false) {
+          this.nvidiaRetryAfterMs = Date.now() + 60_000;
+        }
+      });
+    } catch {
+      this.nvidiaStream = null;
+      this.nvidiaRetryAfterMs = Date.now() + 60_000;
+    }
+  }
+
+  private stopNvidiaStream(): void {
+    const proc = this.nvidiaStream;
+    this.nvidiaStream = null;
+    this.nvidiaStreamBuffer = '';
+    if (proc) {
+      try {
+        proc.kill();
+      } catch {
+        // Ignore
+      }
+    }
+  }
+
+  public setLowOverheadMode(enabled: boolean): void {
+    this.lowOverheadMode = enabled;
   }
 
   public invalidatePowerPlanCache(): void {
@@ -211,18 +309,20 @@ export class TelemetryService {
     const ramUsedMB = Math.round(usedMemBytes / (1024 * 1024));
     const ramPercent = ramTotalMB > 0 ? Math.round((ramUsedMB / ramTotalMB) * 1000) / 10 : 0;
 
-    if (forceRefresh || this.tickCount % 5 === 0 || !this.cachedPowerPlan) {
+    const powerPlanInterval = this.lowOverheadMode ? 20 : 10;
+    if (forceRefresh || this.tickCount % powerPlanInterval === 0 || !this.cachedPowerPlan) {
       this.cachedPowerPlan = await getActivePowerPlan();
     }
 
     const shouldPing = forceRefresh || this.tickCount % 2 === 0 || !this.cachedNetwork;
-    const shouldCheckCpuTemp = forceRefresh || this.tickCount % 3 === 1;
+    const shouldCheckCpuTemp =
+      forceRefresh || (!this.lowOverheadMode && this.tickCount % 8 === 1);
     this.tickCount++;
 
     const [gpu, network, cpuTempC] = await Promise.all([
       this.collectGpuInfo(forceRefresh),
       shouldPing ? this.networkMonitor.probe(this.pingHost) : Promise.resolve(this.cachedNetwork),
-      shouldCheckCpuTemp ? this.collectCpuTempC() : Promise.resolve(this.cachedCpuTempC)
+      shouldCheckCpuTemp ? this.collectCpuTempC(forceRefresh) : Promise.resolve(this.cachedCpuTempC)
     ]);
     this.cachedNetwork = network;
 
@@ -253,13 +353,22 @@ export class TelemetryService {
     }
   }
 
-  private async collectCpuTempC(): Promise<number | null> {
-    if (this.cpuTempFailures >= 2) return null;
+  private async collectCpuTempC(forceRefresh = false): Promise<number | null> {
+    if (!forceRefresh && this.cpuTempFailures >= 2 && Date.now() < this.cpuTempRetryAfterMs) {
+      return this.cachedCpuTempC;
+    }
     try {
       const ps = [
         '$val = $null;',
-        '$tz = Get-CimInstance -ClassName Win32_PerfFormattedData_Counters_ThermalZoneInformation -ErrorAction SilentlyContinue;',
-        'if ($tz) { $m = ($tz | Measure-Object -Property Temperature -Maximum).Maximum; if ($m -gt 200) { $val = @{ kelvin = [double]$m } } }',
+        'foreach ($ns in @("root/LibreHardwareMonitor", "root/OpenHardwareMonitor")) {',
+        '  if ($val) { break }',
+        '  $sensors = Get-CimInstance -Namespace $ns -ClassName Sensor -Filter "SensorType=\'Temperature\'" -ErrorAction SilentlyContinue;',
+        '  if ($sensors) {',
+        '    $cpuS = $sensors | Where-Object { $_.Name -match "CPU Package|Tctl|Tdie|Core Average" } | Select-Object -First 1;',
+        '    if ($cpuS -and $cpuS.Value -gt 0) { $val = @{ celsius = [double]$cpuS.Value } }',
+        '  }',
+        '}',
+        'if (-not $val) { $tz = Get-CimInstance -ClassName Win32_PerfFormattedData_Counters_ThermalZoneInformation -ErrorAction SilentlyContinue; if ($tz) { $m = ($tz | Measure-Object -Property Temperature -Maximum).Maximum; if ($m -gt 200) { $val = @{ kelvin = [double]$m } } } }',
         'if (-not $val) { $acpi = Get-CimInstance -Namespace root/wmi -ClassName MSAcpi_ThermalZoneTemperature -ErrorAction SilentlyContinue; if ($acpi) { $m = ($acpi | Measure-Object -Property CurrentTemperature -Maximum).Maximum; if ($m -gt 2000) { $val = @{ kelvinTenths = [double]$m } } } }',
         'if ($val) { $val | ConvertTo-Json -Compress }'
       ].join(' ');
@@ -271,19 +380,39 @@ export class TelemetryService {
       );
       const parsed = parseCpuTempCelsius(stdout);
       if (parsed !== null) {
+        this.cpuTempFailures = 0;
+        this.cpuTempRetryAfterMs = 0;
         this.cachedCpuTempC = parsed;
         return parsed;
       }
       this.cpuTempFailures++;
+      if (this.cpuTempFailures >= 2) this.cpuTempRetryAfterMs = Date.now() + 60_000;
       return this.cachedCpuTempC;
     } catch {
       this.cpuTempFailures++;
+      if (this.cpuTempFailures >= 2) this.cpuTempRetryAfterMs = Date.now() + 60_000;
       return this.cachedCpuTempC;
     }
   }
 
   private async collectGpuInfo(forceRefresh = false): Promise<GpuInfo | null> {
-    if (this.nvidiaAvailable !== false) {
+    if (
+      !forceRefresh &&
+      this.latestNvidiaGpu &&
+      Date.now() - this.latestNvidiaAtMs < 5000
+    ) {
+      return this.latestNvidiaGpu;
+    }
+
+    const canTryNvidia =
+      this.nvidiaAvailable !== false &&
+      (forceRefresh || Date.now() >= this.nvidiaRetryAfterMs);
+
+    if (canTryNvidia && !this.nvidiaStream && !this.isPaused) {
+      this.startNvidiaStream();
+    }
+
+    if (canTryNvidia && (forceRefresh || !this.latestNvidiaGpu)) {
       const tryExtended = this.nvidiaExtendedSupported !== false;
       const query = tryExtended
         ? '--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw,clocks.gr,clocks_event_reasons.hw_thermal_slowdown,clocks_event_reasons.sw_power_cap'
@@ -298,15 +427,21 @@ export class TelemetryService {
         const parsed = parseNvidiaSmiCsv(stdout);
         if (parsed) {
           this.nvidiaAvailable = true;
+          this.nvidiaRetryAfterMs = 0;
           if (tryExtended) this.nvidiaExtendedSupported = true;
           return parsed;
         }
-      } catch {
-        if (tryExtended && this.nvidiaExtendedSupported === null) {
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException | undefined)?.code;
+        if (code === 'ENOENT') {
+          this.nvidiaAvailable = false;
+        } else if (tryExtended && this.nvidiaExtendedSupported === null) {
           this.nvidiaExtendedSupported = false;
           return this.collectGpuInfo(forceRefresh);
+        } else {
+          // Transient timeout or driver reset: back off 60s instead of permanently disabling
+          this.nvidiaRetryAfterMs = Date.now() + 60_000;
         }
-        this.nvidiaAvailable = false;
       }
     }
 
@@ -344,8 +479,8 @@ export class TelemetryService {
     }
 
     if (
-      this.winGpuPerfFailures < 2 &&
-      (forceRefresh || this.tickCount % 2 === 1 || !this.cachedWinGpu)
+      (forceRefresh || this.winGpuPerfFailures < 2 || Date.now() >= this.winGpuPerfRetryAfterMs) &&
+      (forceRefresh || this.tickCount % 4 === 1 || !this.cachedWinGpu)
     ) {
       try {
         const ps = [
@@ -373,12 +508,16 @@ export class TelemetryService {
         });
         const parsed = parseWindowsGpuPerfJson(merged, this.winGpuAdapterMeta.name);
         if (parsed) {
+          this.winGpuPerfFailures = 0;
+          this.winGpuPerfRetryAfterMs = 0;
           this.cachedWinGpu = parsed;
           return parsed;
         }
         this.winGpuPerfFailures++;
+        if (this.winGpuPerfFailures >= 2) this.winGpuPerfRetryAfterMs = Date.now() + 60_000;
       } catch {
         this.winGpuPerfFailures++;
+        if (this.winGpuPerfFailures >= 2) this.winGpuPerfRetryAfterMs = Date.now() + 60_000;
       }
     }
 

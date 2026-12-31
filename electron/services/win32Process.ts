@@ -1,11 +1,10 @@
-import { execFile, spawn, type ChildProcess } from 'child_process';
+import { spawn, type ChildProcess } from 'child_process';
 import os from 'os';
-import { promisify } from 'util';
 import type { ProcessActionResult, ProcessPriorityLevel, StandbyPurgeResult, TimerResolutionMs } from '../types';
 import { isProcessProtected, runTasklist } from './processes';
-import { encodePs, escapePsSingle } from './win32Ps';
-
-const execFileAsync = promisify(execFile);
+import { VALID_AFFINITIES, VALID_PRIORITIES } from './settingsSanitizer';
+import { encodePs } from './win32Ps';
+import { runWin32Worker } from './win32Worker';
 
 /**
  * Holds a high-precision Windows timer resolution (0.5 ms or 1.0 ms) using a single
@@ -63,7 +62,10 @@ if ($status -eq 0) {
         );
         this.child = proc;
 
-        const timer = setTimeout(() => finish(false), 6000);
+        const timer = setTimeout(() => {
+          this.stop();
+          finish(false);
+        }, 6000);
 
         proc.stdout?.on('data', (chunk: Buffer) => {
           const text = chunk.toString('utf8');
@@ -133,74 +135,16 @@ if ($status -eq 0) {
 export async function purgeStandbyList(): Promise<StandbyPurgeResult> {
   const freeBefore = os.freemem();
 
-  const script = `
-Add-Type -TypeDefinition @"
-using System;
-using System.Diagnostics;
-using System.Runtime.InteropServices;
-
-public static class StandbyPurge {
-  [DllImport("advapi32.dll", SetLastError = true)]
-  private static extern bool OpenProcessToken(IntPtr ProcessHandle, uint DesiredAccess, out IntPtr TokenHandle);
-
-  [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Auto)]
-  private static extern bool LookupPrivilegeValue(string lpSystemName, string lpName, out LUID lpLuid);
-
-  [DllImport("advapi32.dll", SetLastError = true)]
-  private static extern bool AdjustTokenPrivileges(IntPtr TokenHandle, bool DisableAllPrivileges, ref TOKEN_PRIVILEGES NewState, uint BufferLength, IntPtr PreviousState, IntPtr ReturnLength);
-
-  [DllImport("kernel32.dll", SetLastError = true)]
-  private static extern bool CloseHandle(IntPtr hObject);
-
-  [DllImport("ntdll.dll")]
-  private static extern int NtSetSystemInformation(int SystemInformationClass, ref int SystemInformation, int SystemInformationLength);
-
-  [StructLayout(LayoutKind.Sequential)]
-  private struct LUID { public uint LowPart; public int HighPart; }
-
-  [StructLayout(LayoutKind.Sequential)]
-  private struct TOKEN_PRIVILEGES {
-    public uint PrivilegeCount;
-    public LUID Luid;
-    public uint Attributes;
-  }
-
-  public static int Purge() {
-    IntPtr token;
-    if (!OpenProcessToken(Process.GetCurrentProcess().Handle, 0x0020 | 0x0008, out token)) {
-      return -1;
-    }
-    try {
-      LUID luid;
-      if (!LookupPrivilegeValue(null, "SeProfileSingleProcessPrivilege", out luid)) {
-        return -2;
-      }
-      TOKEN_PRIVILEGES tp = new TOKEN_PRIVILEGES {
-        PrivilegeCount = 1,
-        Luid = luid,
-        Attributes = 0x00000002
-      };
-      if (!AdjustTokenPrivileges(token, false, ref tp, 0, IntPtr.Zero, IntPtr.Zero)) {
-        return -3;
-      }
-      int cmd = 4; // MemoryPurgeStandbyList
-      return NtSetSystemInformation(80, ref cmd, sizeof(int));
-    } finally {
-      CloseHandle(token);
-    }
-  }
-}
-"@
-Write-Output ([StandbyPurge]::Purge())
-`;
-
   try {
-    const { stdout } = await execFileAsync(
-      'powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-EncodedCommand', encodePs(script)],
-      { windowsHide: true, timeout: 12000 }
-    );
-    const code = Number.parseInt(stdout.trim().split(/\r?\n/).pop() || '-99', 10);
+    const resp = await runWin32Worker<number>('purgeStandby', {}, 12_000);
+    if (!resp.ok || resp.data === undefined || resp.data === null) {
+      return {
+        ok: false,
+        freedMB: 0,
+        message: resp.error || 'Failed to purge standby list.'
+      };
+    }
+    const code = Number(resp.data);
     const freeAfter = os.freemem();
     const freedMB = Math.max(0, Math.round((freeAfter - freeBefore) / (1024 * 1024)));
 
@@ -212,7 +156,6 @@ Write-Output ([StandbyPurge]::Purge())
       };
     }
 
-    // 0xC0000061 = STATUS_PRIVILEGE_NOT_HELD (-1073741727), 0xC0000022 = STATUS_ACCESS_DENIED
     if (code === -1073741727 || code === -1073741790 || code < 0) {
       return {
         ok: false,
@@ -241,49 +184,22 @@ async function runSuspendOrResume(
   const result: ProcessActionResult = { affected: [], failed: [] };
   if (names.length === 0) return result;
 
-  const uniqueNames = Array.from(new Set(names.map((n) => n.trim()).filter(Boolean)));
-  const nameLiterals = uniqueNames
-    .map((n) => `'${escapePsSingle(n.replace(/\.exe$/i, '').toLowerCase())}'`)
-    .join(',');
+  const uniqueNames = Array.from(
+    new Set(names.map((n) => n.replace(/\.exe$/i, '').trim()).filter(Boolean))
+  );
 
-  const apiName = mode === 'suspend' ? 'NtSuspendProcess' : 'NtResumeProcess';
-
-  const script = `
-$ErrorActionPreference = 'SilentlyContinue'
-Add-Type -TypeDefinition @"
-using System;
-using System.Runtime.InteropServices;
-public static class ProcPause {
-  [DllImport("ntdll.dll")]
-  public static extern int ${apiName}(IntPtr processHandle);
-}
-"@
-$targets = @(${nameLiterals})
-$hit = New-Object System.Collections.Generic.HashSet[string]
-Get-Process | Where-Object { $targets -contains $_.ProcessName.ToLower() } | ForEach-Object {
   try {
-    if ($_.Handle -ne [IntPtr]::Zero -and $_.Id -ne $PID) {
-      $st = [ProcPause]::${apiName}($_.Handle)
-      if ($st -eq 0) {
-        [void]$hit.Add($_.ProcessName + '.exe')
-      }
+    const op = mode === 'suspend' ? 'suspendProcs' : 'resumeProcs';
+    const resp = await runWin32Worker<string[]>(op, { names: uniqueNames }, 12_000);
+    if (!resp.ok) {
+      result.failed.push({
+        name: uniqueNames.join(', '),
+        reason: resp.error || `Failed to ${mode} processes`
+      });
+      return result;
     }
-  } catch {}
-}
-$hit | ForEach-Object { Write-Output $_ }
-`;
-
-  try {
-    const { stdout } = await execFileAsync(
-      'powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-EncodedCommand', encodePs(script)],
-      { windowsHide: true, timeout: 12000 }
-    );
-    const lines = stdout
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter(Boolean);
-    result.affected = Array.from(new Set(lines));
+    const list = Array.isArray(resp.data) ? resp.data : [];
+    result.affected = Array.from(new Set(list.map((s) => String(s).trim()).filter(Boolean)));
   } catch (err) {
     result.failed.push({
       name: uniqueNames.join(', '),
@@ -333,82 +249,127 @@ export async function setGameProcessPriority(
   exeName: string,
   priority: ProcessPriorityLevel
 ): Promise<boolean> {
+  if (!VALID_PRIORITIES.has(priority)) return false;
   const baseName = exeName.replace(/\.exe$/i, '').trim();
   if (!baseName) return false;
-  const safeBase = escapePsSingle(baseName.toLowerCase());
-
-  const script = `
-$ErrorActionPreference = 'SilentlyContinue'
-$changed = 0
-Get-Process | Where-Object { $_.ProcessName.ToLower() -eq '${safeBase}' } | ForEach-Object {
-  try {
-    $_.PriorityClass = [System.Diagnostics.ProcessPriorityClass]::${priority}
-    $changed++
-  } catch {}
-}
-Write-Output $changed
-`;
 
   try {
-    const { stdout } = await execFileAsync(
-      'powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-EncodedCommand', encodePs(script)],
-      { windowsHide: true, timeout: 6000 }
-    );
-    const count = Number.parseInt(stdout.trim().split(/\r?\n/).pop() || '0', 10);
-    return count > 0;
+    const resp = await runWin32Worker<number>('setPriority', { baseName, priority }, 6000);
+    return resp.ok && Number(resp.data || 0) > 0;
   } catch {
     return false;
   }
 }
 
+interface HybridTopology {
+  isHybrid: boolean;
+  fullMask: bigint;
+  pCoreMask: bigint;
+  eCoreMask: bigint;
+}
+
+let cachedTopology: HybridTopology | null | undefined;
+
+async function detectHybridTopology(): Promise<HybridTopology | null> {
+  if (cachedTopology !== undefined) return cachedTopology;
+
+  const cores = os.cpus().length;
+  if (cores < 2) {
+    cachedTopology = null;
+    return null;
+  }
+
+  const fallbackFullMask = (1n << BigInt(Math.min(cores, 62))) - 1n;
+
+  try {
+    const resp = await runWin32Worker<string>('getTopology', {}, 8000);
+    const line = resp.ok && typeof resp.data === 'string' ? resp.data.trim() : '';
+    if (!line) {
+      cachedTopology = { isHybrid: false, fullMask: fallbackFullMask, pCoreMask: fallbackFullMask, eCoreMask: 0n };
+      return cachedTopology;
+    }
+
+    const entries: { eff: number; mask: bigint }[] = [];
+    for (const part of line.split(',')) {
+      const [effStr, maskStr] = part.split(':');
+      if (!effStr || !maskStr) continue;
+      const eff = Number.parseInt(effStr, 10);
+      const mask = BigInt(maskStr);
+      if (Number.isFinite(eff) && mask > 0n) {
+        entries.push({ eff, mask });
+      }
+    }
+
+    if (entries.length === 0) {
+      cachedTopology = { isHybrid: false, fullMask: fallbackFullMask, pCoreMask: fallbackFullMask, eCoreMask: 0n };
+      return cachedTopology;
+    }
+
+    const classes = Array.from(new Set(entries.map((e) => e.eff)));
+    let fullMask = 0n;
+    for (const e of entries) fullMask |= e.mask;
+
+    if (classes.length < 2) {
+      cachedTopology = { isHybrid: false, fullMask, pCoreMask: fullMask, eCoreMask: 0n };
+      return cachedTopology;
+    }
+
+    const minClass = Math.min(...classes);
+    let pCoreMask = 0n;
+    let eCoreMask = 0n;
+    for (const e of entries) {
+      if (e.eff > minClass) pCoreMask |= e.mask;
+      else eCoreMask |= e.mask;
+    }
+
+    cachedTopology = {
+      isHybrid: pCoreMask > 0n && eCoreMask > 0n,
+      fullMask,
+      pCoreMask,
+      eCoreMask
+    };
+    return cachedTopology;
+  } catch {
+    cachedTopology = { isHybrid: false, fullMask: fallbackFullMask, pCoreMask: fallbackFullMask, eCoreMask: 0n };
+    return cachedTopology;
+  }
+}
+
 /**
- * Pins a process to P-cores (lower half of logical CPUs), E-cores (upper half),
- * or resets affinity to all logical cores. Uses os.cpus().length to compute bitmask safely.
+ * Pins a process to P-cores, E-cores (only on genuine hybrid CPUs detected via
+ * GetLogicalProcessorInformationEx), or resets affinity to all logical cores.
  */
 export async function setProcessAffinity(
   exeName: string,
   mode: 'all' | 'pcores' | 'ecores'
 ): Promise<boolean> {
+  if (!VALID_AFFINITIES.has(mode)) return false;
   const baseName = exeName.replace(/\.exe$/i, '').trim();
   if (!baseName) return false;
   const cores = os.cpus().length;
   if (cores < 2) return false;
 
-  const fullMask = (1n << BigInt(Math.min(cores, 62))) - 1n;
-  let mask = fullMask;
-  if (cores >= 8) {
-    const half = Math.floor(cores / 2);
-    const lowMask = (1n << BigInt(half)) - 1n;
-    if (mode === 'pcores') {
-      mask = lowMask;
-    } else if (mode === 'ecores') {
-      mask = fullMask & ~lowMask;
+  const fullFallback = (1n << BigInt(Math.min(cores, 62))) - 1n;
+  let mask = fullFallback;
+
+  if (mode !== 'all') {
+    const topo = await detectHybridTopology();
+    if (!topo || !topo.isHybrid) {
+      return false;
     }
+    mask = mode === 'pcores' ? topo.pCoreMask : topo.eCoreMask;
+    if (mask <= 0n) return false;
+  } else if (cachedTopology) {
+    mask = cachedTopology.fullMask;
   }
 
-  const safeBase = escapePsSingle(baseName.toLowerCase());
-  const script = `
-$ErrorActionPreference = 'SilentlyContinue'
-$changed = 0
-$mask = [IntPtr]::new([Int64]${mask.toString()})
-Get-Process | Where-Object { $_.ProcessName.ToLower() -eq '${safeBase}' } | ForEach-Object {
   try {
-    $_.ProcessorAffinity = $mask
-    $changed++
-  } catch {}
-}
-Write-Output $changed
-`;
-
-  try {
-    const { stdout } = await execFileAsync(
-      'powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-EncodedCommand', encodePs(script)],
-      { windowsHide: true, timeout: 6000 }
+    const resp = await runWin32Worker<number>(
+      'setAffinity',
+      { baseName, mask: mask.toString() },
+      6000
     );
-    const count = Number.parseInt(stdout.trim().split(/\r?\n/).pop() || '0', 10);
-    return count > 0;
+    return resp.ok && Number(resp.data || 0) > 0;
   } catch {
     return false;
   }

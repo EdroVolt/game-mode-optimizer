@@ -1,9 +1,34 @@
-import { spawn } from 'child_process';
+import { execFile, spawn } from 'child_process';
 import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { promisify } from 'util';
 import type { UpdateCheckResult } from '../types';
+import { encodePs, escapePsSingle } from './win32Ps';
+
+const execFileAsync = promisify(execFile);
+
+export async function checkAuthenticodeSignature(
+  filePath: string
+): Promise<{ status: string; signer: string | null }> {
+  try {
+    const safePath = escapePsSingle(filePath);
+    const script = `$sig = Get-AuthenticodeSignature -LiteralPath '${safePath}'; @{ status = [string]$sig.Status; signer = if ($sig.SignerCertificate) { [string]$sig.SignerCertificate.Subject } else { $null } } | ConvertTo-Json -Compress`;
+    const { stdout } = await execFileAsync(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-EncodedCommand', encodePs(script)],
+      { windowsHide: true, timeout: 6000 }
+    );
+    const parsed = JSON.parse(stdout.trim()) as { status?: string; signer?: string | null };
+    return {
+      status: parsed.status || 'Unknown',
+      signer: parsed.signer || null
+    };
+  } catch {
+    return { status: 'Unknown', signer: null };
+  }
+}
 
 export const GITHUB_REPO = 'EdroVolt/game-mode-optimizer';
 export const ALLOWED_RELEASE_PREFIX = `https://github.com/${GITHUB_REPO}/`;
@@ -157,7 +182,8 @@ export async function checkForGithubUpdate(currentVersion: string): Promise<Upda
 export async function downloadAndLaunchInstaller(
   downloadUrl: string,
   assetName: string,
-  checksumUrl?: string | null
+  checksumUrl?: string | null,
+  baseDir?: string
 ): Promise<{ ok: boolean; message: string; path?: string }> {
   if (!downloadUrl || !downloadUrl.startsWith(ALLOWED_DOWNLOAD_PREFIX)) {
     return { ok: false, message: 'Blocked: untrusted update download URL.' };
@@ -165,12 +191,26 @@ export async function downloadAndLaunchInstaller(
   if (!assetName || !/\.exe$/i.test(assetName)) {
     return { ok: false, message: 'Blocked: invalid installer file type.' };
   }
-  if (checksumUrl && !checksumUrl.startsWith(ALLOWED_DOWNLOAD_PREFIX)) {
-    return { ok: false, message: 'Blocked: untrusted checksum URL.' };
+  if (!checksumUrl || !checksumUrl.startsWith(ALLOWED_DOWNLOAD_PREFIX)) {
+    return {
+      ok: false,
+      message: 'Blocked: missing or untrusted SHA256SUMS.txt checksum URL for this release.'
+    };
   }
 
   const safeName = path.basename(assetName).replace(/[^a-zA-Z0-9._ -]/g, '_');
-  const targetPath = path.join(os.tmpdir(), safeName);
+  const rootDir = baseDir || os.tmpdir();
+  let tempDir: string;
+  try {
+    fs.mkdirSync(rootDir, { recursive: true });
+    tempDir = fs.mkdtempSync(path.join(rootDir, 'gm-update-'));
+  } catch (err) {
+    return {
+      ok: false,
+      message: err instanceof Error ? err.message : 'Failed to prepare update directory.'
+    };
+  }
+  const targetPath = path.join(tempDir, safeName);
 
   try {
     const res = await fetch(downloadUrl, {
@@ -185,38 +225,37 @@ export async function downloadAndLaunchInstaller(
       return { ok: false, message: 'Downloaded installer was unexpectedly small.' };
     }
 
-    let verifiedLabel = '';
-    if (checksumUrl) {
-      const sumRes = await fetch(checksumUrl, {
-        headers: { 'User-Agent': 'GameMode-Optimizer-Updater' },
-        signal: AbortSignal.timeout(10_000)
-      });
-      if (!sumRes.ok) {
-        return { ok: false, message: `Failed to fetch SHA256SUMS.txt (${sumRes.status}).` };
-      }
-      const sums = parseSha256Sums(await sumRes.text());
-      const expected = sums.get(path.basename(assetName).toLowerCase());
-      if (!expected) {
-        return { ok: false, message: `No SHA-256 entry found for ${assetName} in SHA256SUMS.txt.` };
-      }
-      const actual = computeSha256Hex(buf);
-      if (actual !== expected) {
-        return {
-          ok: false,
-          message: `Checksum mismatch for ${safeName}! Download aborted for safety.`
-        };
-      }
-      verifiedLabel = ' (SHA-256 verified)';
+    const sumRes = await fetch(checksumUrl, {
+      headers: { 'User-Agent': 'GameMode-Optimizer-Updater' },
+      signal: AbortSignal.timeout(10_000)
+    });
+    if (!sumRes.ok) {
+      return { ok: false, message: `Failed to fetch SHA256SUMS.txt (${sumRes.status}).` };
+    }
+    const sums = parseSha256Sums(await sumRes.text());
+    const expected = sums.get(path.basename(assetName).toLowerCase());
+    if (!expected) {
+      return { ok: false, message: `No SHA-256 entry found for ${assetName} in SHA256SUMS.txt.` };
+    }
+    const actual = computeSha256Hex(buf);
+    if (actual !== expected) {
+      return {
+        ok: false,
+        message: `Checksum mismatch for ${safeName}! Download aborted for safety.`
+      };
     }
 
     fs.writeFileSync(targetPath, buf);
+
+    const sig = await checkAuthenticodeSignature(targetPath);
+    const sigLabel = sig.status === 'Valid' ? ' · Authenticode valid' : ` · Unsigned (${sig.status})`;
 
     const child = spawn(targetPath, [], { detached: true, stdio: 'ignore' });
     child.unref();
     return {
       ok: true,
       path: targetPath,
-      message: `Downloaded ${safeName}${verifiedLabel} and launched installer.`
+      message: `Downloaded ${safeName} (SHA-256 verified${sigLabel}) and launched installer.`
     };
   } catch (err) {
     return {

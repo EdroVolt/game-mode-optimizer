@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Layers, RefreshCw, Search, Shield, Trash2, Zap } from 'lucide-react';
 import type {
   AppSettings,
@@ -30,6 +30,13 @@ export const ProcessManager: React.FC<ProcessManagerProps> = ({
   const [purging, setPurging] = useState(false);
   const [closingName, setClosingName] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+    };
+  }, []);
 
   const loadProcesses = useCallback(async () => {
     setLoading(true);
@@ -46,7 +53,11 @@ export const ProcessManager: React.FC<ProcessManagerProps> = ({
 
   const showNotice = (msg: string) => {
     setNotice(msg);
-    setTimeout(() => setNotice(null), 3500);
+    if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+    noticeTimerRef.current = setTimeout(() => {
+      noticeTimerRef.current = null;
+      setNotice(null);
+    }, 3500);
   };
 
   const handleTrimRam = async () => {

@@ -325,7 +325,8 @@ async function buildVerifiedSteamAssets(appId: number): Promise<GameArtworkAsset
 export async function resolveGameArtworkByTitle(
   dataDir: string,
   title: string,
-  appId?: string | null
+  appId?: string | null,
+  forceRefresh = false
 ): Promise<GameArtworkAssets> {
   if (appId && /^\d{1,12}$/.test(appId)) {
     const local = resolveSteamArtworkDataUrls(appId);
@@ -346,7 +347,7 @@ export async function resolveGameArtworkByTitle(
   if (known) return known;
 
   const cache = loadDiskCache(dataDir);
-  if (cache[cacheKey] && (cache[cacheKey].heroUrl || cache[cacheKey].coverUrl)) {
+  if (!forceRefresh && cache[cacheKey] && (cache[cacheKey].heroUrl || cache[cacheKey].coverUrl)) {
     return cache[cacheKey];
   }
 

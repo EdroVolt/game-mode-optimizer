@@ -17,11 +17,21 @@ import {
   Wifi,
   X
 } from 'lucide-react';
-import type { AppSettings, AppState, TelemetrySnapshot, UpdateCheckResult } from '../electron/types';
-import { BootIntro } from './components/BootIntro';
+import type {
+  AppSettings,
+  AppState,
+  ShaderCacheCleanResult,
+  StandbyPurgeResult,
+  UpdateCheckResult
+} from '../electron/types';
 import type { NavTabId } from './components/CommandPalette';
 import { Dashboard } from './components/Dashboard';
 import type { SettingsTab } from './components/SystemTweaks';
+import { TelemetryProvider, useTelemetry } from './context/TelemetryContext';
+
+const BootIntro = lazy(() =>
+  import('./components/BootIntro').then((m) => ({ default: m.BootIntro }))
+);
 
 const ActivityLog = lazy(() =>
   import('./components/ActivityLog').then((m) => ({ default: m.ActivityLog }))
@@ -53,7 +63,6 @@ const SystemTweaks = lazy(() =>
 
 type TabId = NavTabId;
 
-const MAX_HISTORY = 30;
 const BOOT_INTRO_CACHE_KEY = 'gm:bootIntroEnabled';
 
 export default function App() {
@@ -64,17 +73,110 @@ export default function App() {
       </Suspense>
     );
   }
-  return <DesktopApp />;
+  return (
+    <TelemetryProvider>
+      <DesktopApp />
+    </TelemetryProvider>
+  );
 }
+
+const SidebarTelemetryFooter: React.FC<{ appState: AppState | null }> = ({ appState }) => {
+  const { telemetry } = useTelemetry();
+  return (
+    <div className="border-t border-[var(--border-hairline)] pt-3 px-2 pb-1 space-y-1.5 text-[11px]">
+      <div className="flex items-center justify-between text-[var(--text-muted)]">
+        <span>CPU</span>
+        <span className="font-mono text-[var(--text-secondary)] tabular-nums">
+          {telemetry ? `${telemetry.cpuUsagePercent.toFixed(0)}%` : '—'}
+        </span>
+      </div>
+      <div className="flex items-center justify-between text-[var(--text-muted)]">
+        <span>Memory</span>
+        <span className="font-mono text-[var(--text-secondary)] tabular-nums">
+          {telemetry ? `${telemetry.ramPercent.toFixed(0)}%` : '—'}
+        </span>
+      </div>
+      {telemetry?.gpu?.available && telemetry.gpu.tempC !== null && (
+        <div className="flex items-center justify-between text-[var(--text-muted)]">
+          <span>GPU</span>
+          <span className="font-mono text-[var(--text-secondary)] tabular-nums">
+            {telemetry.gpu.usagePercent !== null ? `${telemetry.gpu.usagePercent.toFixed(0)}% · ` : ''}
+            {Math.round(telemetry.gpu.tempC)}°C
+          </span>
+        </div>
+      )}
+      <div className="flex items-center justify-between text-[var(--text-muted)]">
+        <span>Ping</span>
+        <span className="font-mono text-[var(--text-secondary)] tabular-nums">
+          {telemetry?.network?.pingMs != null ? `${telemetry.network.pingMs} ms` : '—'}
+        </span>
+      </div>
+      {appState && (
+        <div className="pt-1.5 mt-1.5 border-t border-[var(--border-hairline)] flex items-center justify-between text-[10px] text-[var(--text-muted)]">
+          <span>{appState.onBattery ? 'On battery' : 'AC power'}</span>
+          <span>
+            {appState.timerResolutionActiveMs > 0
+              ? `${appState.timerResolutionActiveMs}ms lock`
+              : `v${appState.appVersion || __APP_VERSION__}`}
+          </span>
+        </div>
+      )}
+    </div>
+  );
+};
+
+interface DashboardContainerProps {
+  appState: AppState;
+  onEngage: () => Promise<void>;
+  onRestore: () => Promise<void>;
+  onTrimRam: () => Promise<void>;
+  onPurgeStandby: () => Promise<StandbyPurgeResult>;
+  onCleanShaders: () => Promise<ShaderCacheCleanResult>;
+  onToggleOverlay: () => Promise<boolean>;
+  onFlushDns: () => Promise<void>;
+  onRefreshAudit: () => Promise<void>;
+  onOpenSetting: (uri: string) => Promise<void>;
+  onClearHistory: () => Promise<void>;
+  onUpdateSettings: (partial: Partial<AppSettings>) => Promise<void>;
+}
+
+const DashboardContainer: React.FC<DashboardContainerProps> = (props) => {
+  const { telemetry, cpuHistory, ramHistory, gpuHistory, pingHistory, refreshTelemetry } =
+    useTelemetry();
+  return (
+    <Dashboard
+      {...props}
+      telemetry={telemetry}
+      cpuHistory={cpuHistory}
+      ramHistory={ramHistory}
+      gpuHistory={gpuHistory}
+      pingHistory={pingHistory}
+      onRefreshTelemetry={refreshTelemetry}
+    />
+  );
+};
+
+interface ConsoleModeContainerProps {
+  appState: AppState;
+  onExit: () => void;
+  onEngage: () => Promise<void>;
+  onRestore: () => Promise<void>;
+  onTrimRam: () => Promise<void>;
+  onPurgeStandby: () => Promise<StandbyPurgeResult>;
+  onCleanShaders: () => Promise<ShaderCacheCleanResult>;
+  onToggleOverlay: () => Promise<boolean>;
+  onUpdateSettings: (partial: Partial<AppSettings>) => Promise<void>;
+  onSetRefreshRate: (hz: number) => Promise<void>;
+}
+
+const ConsoleModeContainer: React.FC<ConsoleModeContainerProps> = (props) => {
+  const { telemetry } = useTelemetry();
+  return <ConsoleMode {...props} telemetry={telemetry} />;
+};
 
 function DesktopApp() {
 
   const [appState, setAppState] = useState<AppState | null>(null);
-  const [telemetry, setTelemetry] = useState<TelemetrySnapshot | null>(null);
-  const [cpuHistory, setCpuHistory] = useState<number[]>([]);
-  const [ramHistory, setRamHistory] = useState<number[]>([]);
-  const [gpuHistory, setGpuHistory] = useState<number[]>([]);
-  const [pingHistory, setPingHistory] = useState<number[]>([]);
   const [activeTab, setActiveTab] = useState<TabId>('dashboard');
   const [consoleMode, setConsoleMode] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -89,17 +191,18 @@ function DesktopApp() {
   });
 
   // Mirror bootIntroEnabled setting to localStorage to avoid startup flash when disabled
+  const bootIntroEnabled = appState?.settings.bootIntroEnabled;
   useEffect(() => {
-    if (!appState) return;
+    if (bootIntroEnabled === undefined) return;
     try {
-      localStorage.setItem(BOOT_INTRO_CACHE_KEY, String(appState.settings.bootIntroEnabled));
+      localStorage.setItem(BOOT_INTRO_CACHE_KEY, String(bootIntroEnabled));
     } catch {
       // Ignore storage errors
     }
-    if (!appState.settings.bootIntroEnabled) {
+    if (!bootIntroEnabled) {
       setShowDesktopBoot(false);
     }
-  }, [appState]);
+  }, [bootIntroEnabled]);
 
   // Silent background check for updates on GitHub Releases
   useEffect(() => {
@@ -145,38 +248,13 @@ function DesktopApp() {
 
   useEffect(() => {
     void window.gameModeApi.getState().then(setAppState);
-    void window.gameModeApi.refreshTelemetry().then((snap) => {
-      setTelemetry(snap);
-      setCpuHistory([snap.cpuUsagePercent]);
-      setRamHistory([snap.ramPercent]);
-      if (snap.gpu?.available && snap.gpu.usagePercent !== null) {
-        setGpuHistory([snap.gpu.usagePercent]);
-      }
-      if (snap.network?.pingMs != null) {
-        setPingHistory([snap.network.pingMs]);
-      }
-    });
 
     const unsubState = window.gameModeApi.onStateChange((next) => setAppState(next));
     const unsubConsole = window.gameModeApi.onEnterConsoleMode(() => setConsoleMode(true));
-    const unsubTelemetry = window.gameModeApi.onTelemetry((snap) => {
-      setTelemetry(snap);
-      setCpuHistory((prev) => [...prev.slice(-(MAX_HISTORY - 1)), snap.cpuUsagePercent]);
-      setRamHistory((prev) => [...prev.slice(-(MAX_HISTORY - 1)), snap.ramPercent]);
-      if (snap.gpu?.available && snap.gpu.usagePercent !== null) {
-        const val = snap.gpu.usagePercent;
-        setGpuHistory((prev) => [...prev.slice(-(MAX_HISTORY - 1)), val]);
-      }
-      if (snap.network?.pingMs != null) {
-        const ping = snap.network.pingMs;
-        setPingHistory((prev) => [...prev.slice(-(MAX_HISTORY - 1)), ping]);
-      }
-    });
 
     return () => {
       unsubState();
       unsubConsole();
-      unsubTelemetry();
     };
   }, []);
 
@@ -249,11 +327,6 @@ function DesktopApp() {
     await refreshState();
   }, [refreshState]);
 
-  const handleRefreshTelemetry = useCallback(async () => {
-    const snap = await window.gameModeApi.refreshTelemetry();
-    setTelemetry(snap);
-  }, []);
-
   const handleRefreshAudit = useCallback(async () => {
     await window.gameModeApi.refreshHealthAudit();
     await refreshState();
@@ -299,9 +372,8 @@ function DesktopApp() {
   if (consoleMode && appState) {
     return (
       <Suspense fallback={<div className="h-screen w-screen bg-[#040407]" />}>
-        <ConsoleMode
+        <ConsoleModeContainer
           appState={appState}
-          telemetry={telemetry}
           onExit={() => setConsoleMode(false)}
           onEngage={handleEngage}
           onRestore={handleRestore}
@@ -465,45 +537,7 @@ function DesktopApp() {
           </nav>
 
           {/* Quiet Live Telemetry Footer */}
-          <div className="border-t border-[var(--border-hairline)] pt-3 px-2 pb-1 space-y-1.5 text-[11px]">
-            <div className="flex items-center justify-between text-[var(--text-muted)]">
-              <span>CPU</span>
-              <span className="font-mono text-[var(--text-secondary)] tabular-nums">
-                {telemetry ? `${telemetry.cpuUsagePercent.toFixed(0)}%` : '—'}
-              </span>
-            </div>
-            <div className="flex items-center justify-between text-[var(--text-muted)]">
-              <span>Memory</span>
-              <span className="font-mono text-[var(--text-secondary)] tabular-nums">
-                {telemetry ? `${telemetry.ramPercent.toFixed(0)}%` : '—'}
-              </span>
-            </div>
-            {telemetry?.gpu?.available && telemetry.gpu.tempC !== null && (
-              <div className="flex items-center justify-between text-[var(--text-muted)]">
-                <span>GPU</span>
-                <span className="font-mono text-[var(--text-secondary)] tabular-nums">
-                  {telemetry.gpu.usagePercent !== null ? `${telemetry.gpu.usagePercent.toFixed(0)}% · ` : ''}
-                  {Math.round(telemetry.gpu.tempC)}°C
-                </span>
-              </div>
-            )}
-            <div className="flex items-center justify-between text-[var(--text-muted)]">
-              <span>Ping</span>
-              <span className="font-mono text-[var(--text-secondary)] tabular-nums">
-                {telemetry?.network?.pingMs != null ? `${telemetry.network.pingMs} ms` : '—'}
-              </span>
-            </div>
-            {appState && (
-              <div className="pt-1.5 mt-1.5 border-t border-[var(--border-hairline)] flex items-center justify-between text-[10px] text-[var(--text-muted)]">
-                <span>{appState.onBattery ? 'On battery' : 'AC power'}</span>
-                <span>
-                  {appState.timerResolutionActiveMs > 0
-                    ? `${appState.timerResolutionActiveMs}ms lock`
-                    : `v${appState.appVersion || __APP_VERSION__}`}
-                </span>
-              </div>
-            )}
-          </div>
+          <SidebarTelemetryFooter appState={appState} />
         </aside>
 
         {/* Content Area */}
@@ -541,13 +575,8 @@ function DesktopApp() {
             ) : (
               <div key={activeTab} className="tab-enter space-y-6">
                 {activeTab === 'dashboard' && (
-                  <Dashboard
+                  <DashboardContainer
                     appState={appState}
-                    telemetry={telemetry}
-                    cpuHistory={cpuHistory}
-                    ramHistory={ramHistory}
-                    gpuHistory={gpuHistory}
-                    pingHistory={pingHistory}
                     onEngage={handleEngage}
                     onRestore={handleRestore}
                     onTrimRam={handleTrimRam}
@@ -555,7 +584,6 @@ function DesktopApp() {
                     onCleanShaders={handleCleanShaders}
                     onToggleOverlay={handleToggleOverlay}
                     onFlushDns={handleFlushDns}
-                    onRefreshTelemetry={handleRefreshTelemetry}
                     onRefreshAudit={handleRefreshAudit}
                     onOpenSetting={handleOpenSetting}
                     onClearHistory={handleClearHistory}
@@ -641,10 +669,12 @@ function DesktopApp() {
       )}
 
       {showDesktopBoot && (
-        <BootIntro
-          variant="desktop"
-          onComplete={handleDesktopBootComplete}
-        />
+        <Suspense fallback={null}>
+          <BootIntro
+            variant="desktop"
+            onComplete={handleDesktopBootComplete}
+          />
+        </Suspense>
       )}
     </div>
   );

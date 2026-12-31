@@ -173,7 +173,7 @@ export interface BatteryHealthInfo {
 export interface DiscoveredGame {
   title: string;
   exeName: string;
-  launcher: 'Steam' | 'Epic' | 'Riot' | 'EA' | 'Ubisoft' | 'Xbox' | 'GOG' | 'Custom';
+  launcher: 'Steam' | 'Epic' | 'Riot' | 'EA' | 'Ubisoft' | 'Xbox' | 'GOG' | 'Battle.net' | 'Custom';
   installDir: string;
   launchUri: string | null;
   exePath: string | null;
@@ -384,6 +384,9 @@ export interface AppSettings {
   lastCacheCleanAt: string | null;
   syncFolderPath: string | null;
   autoSyncOnChange: boolean;
+  // v8.1
+  autoThermalStepDown: boolean;
+  autoRestoreOnBatteryUnplug: boolean;
 }
 
 export interface GameModeRegistryState {
@@ -545,6 +548,8 @@ export interface GameModeApi {
   getGameArtwork: (appId: string) => Promise<GameArtworkAssets>;
   // v6.0.1
   resolveGameArtwork: (title: string, appId?: string | null) => Promise<GameArtworkAssets>;
+  refreshGameArtwork: (title: string, appId?: string | null) => Promise<GameArtworkAssets>;
+  resumeSuspendedProcess: (exeName: string) => Promise<AppState>;
   // v7.0
   checkForUpdates: () => Promise<UpdateCheckResult>;
   downloadAndInstallUpdate: (
@@ -573,6 +578,11 @@ export interface GameModeApi {
   windowMaximize: () => void;
   windowClose: () => void;
   quitApp: () => void;
+  logRendererError: (payload: {
+    message: string;
+    stack?: string;
+    componentStack?: string;
+  }) => void;
   onStateChange: (cb: (state: AppState) => void) => () => void;
   onTelemetry: (cb: (snapshot: TelemetrySnapshot) => void) => () => void;
   onEnterConsoleMode: (cb: () => void) => () => void;

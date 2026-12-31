@@ -191,3 +191,120 @@ export function shouldRunScheduledCleanup(
   if (!Number.isFinite(lastMs)) return true;
   return nowMs - lastMs >= scheduleDays * 86_400_000;
 }
+
+export async function scanCacheDirectoryStatsAsync(
+  dirPath: string
+): Promise<{ fileCount: number; sizeBytes: number }> {
+  let fileCount = 0;
+  let sizeBytes = 0;
+  if (!dirPath) return { fileCount, sizeBytes };
+
+  let entries: fs.Dirent[];
+  try {
+    entries = await fs.promises.readdir(dirPath, { withFileTypes: true });
+  } catch {
+    return { fileCount, sizeBytes };
+  }
+
+  for (const entry of entries) {
+    const full = path.join(dirPath, entry.name);
+    if (entry.isDirectory()) {
+      const sub = await scanCacheDirectoryStatsAsync(full);
+      fileCount += sub.fileCount;
+      sizeBytes += sub.sizeBytes;
+    } else if (entry.isFile()) {
+      try {
+        sizeBytes += (await fs.promises.stat(full)).size;
+        fileCount++;
+      } catch {
+        // Skip unreadable/locked files
+      }
+    }
+  }
+  return { fileCount, sizeBytes };
+}
+
+async function deleteUnlockedFilesInDirAsync(
+  dirPath: string
+): Promise<{ deleted: number; bytes: number }> {
+  let deleted = 0;
+  let bytes = 0;
+  if (!dirPath) return { deleted, bytes };
+
+  let entries: fs.Dirent[];
+  try {
+    entries = await fs.promises.readdir(dirPath, { withFileTypes: true });
+  } catch {
+    return { deleted, bytes };
+  }
+
+  for (const entry of entries) {
+    const full = path.join(dirPath, entry.name);
+    if (entry.isDirectory()) {
+      const sub = await deleteUnlockedFilesInDirAsync(full);
+      deleted += sub.deleted;
+      bytes += sub.bytes;
+    } else if (entry.isFile()) {
+      try {
+        const size = (await fs.promises.stat(full)).size;
+        await fs.promises.unlink(full);
+        deleted++;
+        bytes += size;
+      } catch {
+        // Locked file currently in use — skip safely
+      }
+    }
+  }
+  return { deleted, bytes };
+}
+
+export async function scanCacheCategoriesAsync(
+  specs: CacheCategorySpec[] = getDefaultCacheCategories()
+): Promise<CacheCategoryInfo[]> {
+  return Promise.all(
+    specs.map(async (spec) => {
+      let fileCount = 0;
+      let sizeBytes = 0;
+      for (const dir of spec.dirs) {
+        const stats = await scanCacheDirectoryStatsAsync(dir);
+        fileCount += stats.fileCount;
+        sizeBytes += stats.sizeBytes;
+      }
+      return {
+        id: spec.id,
+        label: spec.label,
+        description: spec.description,
+        fileCount,
+        sizeMB: Math.round((sizeBytes / (1024 * 1024)) * 10) / 10
+      };
+    })
+  );
+}
+
+export async function cleanCacheCategoriesAsync(
+  categoryIds: string[],
+  specs: CacheCategorySpec[] = getDefaultCacheCategories()
+): Promise<CacheCleanReport> {
+  const idSet = new Set(categoryIds);
+  let filesDeleted = 0;
+  let totalBytes = 0;
+  const cleanedCategories: string[] = [];
+
+  for (const spec of specs) {
+    if (!idSet.has(spec.id)) continue;
+    let catDeleted = 0;
+    for (const dir of spec.dirs) {
+      const res = await deleteUnlockedFilesInDirAsync(dir);
+      catDeleted += res.deleted;
+      filesDeleted += res.deleted;
+      totalBytes += res.bytes;
+    }
+    if (catDeleted > 0) cleanedCategories.push(spec.id);
+  }
+
+  return {
+    filesDeleted,
+    freedMB: Math.round((totalBytes / (1024 * 1024)) * 10) / 10,
+    cleanedCategories
+  };
+}

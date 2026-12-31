@@ -6,8 +6,9 @@ const path = require('node:path');
 
 const { parseTasklistCsv, PROTECTED_PROCESSES, isProcessProtected } = require('../dist-electron/services/processes.js');
 const { parseDisplayModesCsv } = require('../dist-electron/services/win32Helper.js');
-const { parsePowerPlanLine, parseServiceState } = require('../dist-electron/services/tweaks.js');
-const { parseRegRunKeyOutput } = require('../dist-electron/services/startup.js');
+const { parsePowerPlanLine, parseServiceState, setPowerPlan } = require('../dist-electron/services/tweaks.js');
+const { setGameProcessPriority } = require('../dist-electron/services/win32Process.js');
+const { parseRegRunKeyOutput, toggleStartupItem } = require('../dist-electron/services/startup.js');
 const { RotatingFileLogger } = require('../dist-electron/services/logger.js');
 
 test('parseTasklistCsv handles quoted commas, localized memory strings, and blank lines', () => {
@@ -105,6 +106,33 @@ test('RotatingFileLogger writes logs and rotates once maxBytes is exceeded', () 
     assert.equal(fs.existsSync(logger.getLogPath() + '.1'), true);
     const content = fs.readFileSync(logger.getLogPath(), 'utf8');
     assert.ok(content.includes('[WARN]'));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('setPowerPlan and setGameProcessPriority reject invalid/injected inputs', async () => {
+  assert.equal(await setPowerPlan('not-a-guid'), false);
+  assert.equal(await setPowerPlan('381b4222-f694-41f0-9685-ff5bb260df2e;calc'), false);
+  assert.equal(await setGameProcessPriority('game.exe', 'High; calc.exe'), false);
+});
+
+test('toggleStartupItem rejects re-enabling items not in disabled-startup.json', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gm-startup-test-'));
+  try {
+    const res = await toggleStartupItem(
+      tmpDir,
+      {
+        id: 'HKCU:EvilEntry',
+        name: 'EvilEntry',
+        command: 'C:\\evil.exe',
+        scope: 'HKCU',
+        enabled: false
+      },
+      true
+    );
+    assert.equal(res.ok, false);
+    assert.match(res.message, /not found/i);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

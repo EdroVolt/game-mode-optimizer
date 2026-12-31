@@ -135,6 +135,8 @@ test('parseWindowsGpuPerfJson and parseCpuTempCelsius handle AMD/Intel fallback 
 
   assert.equal(parseCpuTempCelsius('{"kelvinTenths":3382}'), 65.1);
   assert.equal(parseCpuTempCelsius('{"kelvin":345}'), 71.9);
+  assert.equal(parseCpuTempCelsius('{"celsius":74.56}'), 74.6);
+  assert.equal(parseCpuTempCelsius('74.5'), 74.5);
   assert.equal(parseCpuTempCelsius('5'), null);
   assert.equal(parseCpuTempCelsius('150'), null);
 });

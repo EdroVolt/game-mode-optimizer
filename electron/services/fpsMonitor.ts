@@ -238,6 +238,8 @@ export class FpsMonitor {
   }
 }
 
+const ALLOWED_PRESENTMON_PREFIX = 'https://github.com/GameTechDev/PresentMon/releases/download/';
+
 export async function downloadOfficialPresentMon(dataDir: string): Promise<{
   ok: boolean;
   path?: string;
@@ -249,9 +251,10 @@ export async function downloadOfficialPresentMon(dataDir: string): Promise<{
       'https://api.github.com/repos/GameTechDev/PresentMon/releases/latest',
       {
         headers: {
-          'User-Agent': 'GameMode-Optimizer/5.0',
+          'User-Agent': 'GameMode-Optimizer/8.0',
           Accept: 'application/vnd.github+json'
-        }
+        },
+        signal: AbortSignal.timeout(15_000)
       }
     );
     if (!apiRes.ok) {
@@ -267,7 +270,7 @@ export async function downloadOfficialPresentMon(dataDir: string): Promise<{
       (a) =>
         a.name &&
         /^PresentMon.*-x64\.exe$/i.test(a.name) &&
-        a.browser_download_url?.startsWith('https://github.com/')
+        a.browser_download_url?.startsWith(ALLOWED_PRESENTMON_PREFIX)
     );
 
     if (!exeAsset || !exeAsset.browser_download_url) {
@@ -275,7 +278,8 @@ export async function downloadOfficialPresentMon(dataDir: string): Promise<{
     }
 
     const binRes = await fetch(exeAsset.browser_download_url, {
-      headers: { 'User-Agent': 'GameMode-Optimizer/5.0' }
+      headers: { 'User-Agent': 'GameMode-Optimizer/8.0' },
+      signal: AbortSignal.timeout(60_000)
     });
     if (!binRes.ok) {
       return { ok: false, message: `Download failed (${binRes.status}).` };
@@ -289,7 +293,9 @@ export async function downloadOfficialPresentMon(dataDir: string): Promise<{
     const toolsDir = path.join(dataDir, 'tools');
     fs.mkdirSync(toolsDir, { recursive: true });
     const targetPath = path.join(toolsDir, 'PresentMon.exe');
-    fs.writeFileSync(targetPath, Buffer.from(arrayBuf));
+    const tmpPath = `${targetPath}.tmp`;
+    fs.writeFileSync(tmpPath, Buffer.from(arrayBuf));
+    fs.renameSync(tmpPath, targetPath);
 
     return {
       ok: true,

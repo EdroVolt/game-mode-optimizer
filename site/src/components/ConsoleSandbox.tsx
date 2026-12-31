@@ -79,46 +79,51 @@ export const ConsoleSandbox: React.FC<ConsoleSandboxProps> = ({ sfxEnabled }) =>
 
   // Real browser Gamepad API support for Xbox/DualSense navigation
   useEffect(() => {
-    let raf = 0;
-    let lastMove = 0;
-
+    const refreshPads = () => {
+      const pads = navigator.getGamepads?.() || [];
+      setGamepadConnected(pads.some((p) => Boolean(p && p.connected)));
+    };
+    refreshPads();
     const onConnect = () => setGamepadConnected(true);
-    const onDisconnect = () => setGamepadConnected(false);
+    const onDisconnect = () => refreshPads();
     window.addEventListener('gamepadconnected', onConnect);
     window.addEventListener('gamepaddisconnected', onDisconnect);
+    return () => {
+      window.removeEventListener('gamepadconnected', onConnect);
+      window.removeEventListener('gamepaddisconnected', onDisconnect);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!gamepadConnected) return;
+    let raf = 0;
+    let lastMove = 0;
 
     const poll = (now: number) => {
       const pads = navigator.getGamepads?.() || [];
       const pad = pads.find((p) => p && p.connected);
-      if (pad) {
-        if (!gamepadConnected) setGamepadConnected(true);
-        if (now - lastMove > 220) {
-          const left = pad.buttons[14]?.pressed || (pad.axes[0] ?? 0) < -0.55;
-          const right = pad.buttons[15]?.pressed || (pad.axes[0] ?? 0) > 0.55;
-          const menu = pad.buttons[9]?.pressed;
-          if (left) {
-            setSelected((prev) => (prev - 1 + GAMES.length) % GAMES.length);
-            setSheenKey((k) => k + 1);
-            lastMove = now;
-          } else if (right) {
-            setSelected((prev) => (prev + 1) % GAMES.length);
-            setSheenKey((k) => k + 1);
-            lastMove = now;
-          } else if (menu) {
-            setDrawerOpen((o) => !o);
-            lastMove = now;
-          }
+      if (pad && now - lastMove > 220) {
+        const left = pad.buttons[14]?.pressed || (pad.axes[0] ?? 0) < -0.55;
+        const right = pad.buttons[15]?.pressed || (pad.axes[0] ?? 0) > 0.55;
+        const menu = pad.buttons[9]?.pressed;
+        if (left) {
+          setSelected((prev) => (prev - 1 + GAMES.length) % GAMES.length);
+          setSheenKey((k) => k + 1);
+          lastMove = now;
+        } else if (right) {
+          setSelected((prev) => (prev + 1) % GAMES.length);
+          setSheenKey((k) => k + 1);
+          lastMove = now;
+        } else if (menu) {
+          setDrawerOpen((o) => !o);
+          lastMove = now;
         }
       }
       raf = requestAnimationFrame(poll);
     };
     raf = requestAnimationFrame(poll);
 
-    return () => {
-      cancelAnimationFrame(raf);
-      window.removeEventListener('gamepadconnected', onConnect);
-      window.removeEventListener('gamepaddisconnected', onDisconnect);
-    };
+    return () => cancelAnimationFrame(raf);
   }, [gamepadConnected]);
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
